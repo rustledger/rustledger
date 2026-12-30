@@ -671,11 +671,14 @@ impl Executor<'_> {
 
 /// bean-query's structured types, each with its attributes and their types.
 ///
-/// Types use the names [`ColumnInfo`](super::ColumnInfo) uses. These are the
-/// fields of beancount's `Transaction` (less `postings`, plus `accounts`), `Open`,
-/// `Close`, `Amount`, `Position` and `Cost` namedtuples
-/// (`beanquery/sources/beancount.py`), and the `Date` structure
-/// (`beanquery/query_env.py`).
+/// Types use the names [`ColumnInfo`](super::ColumnInfo) uses, which are
+/// bean-query's: an entry's `meta` is `metadata` there (its `Metadata`
+/// class), where the `meta` column of `#entries` and of the postings is a
+/// `dict`; `open.currencies` is a `list` and `open.booking` a `booking`
+/// (#3581). These are the fields of beancount's `Transaction` (less
+/// `postings`, plus `accounts`), `Open`, `Close`, `Amount`, `Position` and
+/// `Cost` namedtuples (`beanquery/sources/beancount.py`), and the `Date`
+/// structure (`beanquery/query_env.py`).
 ///
 /// The one list [`check_static_types`] judges an attribute by, and the one
 /// [`Executor::eval_attribute`] answers from: a test reads every attribute
@@ -684,7 +687,7 @@ pub(super) const STRUCTURED_TYPES: &[(&str, &[(&str, &str)])] = &[
     (
         "transaction",
         &[
-            ("meta", "dict"),
+            ("meta", "metadata"),
             ("date", "date"),
             ("flag", "str"),
             ("payee", "str"),
@@ -697,16 +700,16 @@ pub(super) const STRUCTURED_TYPES: &[(&str, &[(&str, &str)])] = &[
     (
         "open",
         &[
-            ("meta", "dict"),
+            ("meta", "metadata"),
             ("date", "date"),
             ("account", "str"),
-            ("currencies", "set"),
-            ("booking", "str"),
+            ("currencies", "list"),
+            ("booking", "booking"),
         ],
     ),
     (
         "close",
-        &[("meta", "dict"), ("date", "date"), ("account", "str")],
+        &[("meta", "metadata"), ("date", "date"), ("account", "str")],
     ),
     ("amount", &[("number", "decimal"), ("currency", "str")]),
     ("position", &[("units", "amount"), ("cost", "cost")]),
@@ -795,7 +798,8 @@ impl<'q> ColumnTypes<'q> {
 
 /// The type of `expr` as far as it is known before any row is read: a
 /// column of `columns` (its declared type), an attribute of a structured
-/// type, or `first`/`last` of either. `None` for anything else.
+/// type, or a function call whose result type is known
+/// ([`comparison_type`]). `None` for anything else.
 fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
     match expr {
         Expr::Column(name) => columns.get(name),
@@ -804,13 +808,9 @@ fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
             .find(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
             .map(|(_, ty)| *ty),
         Expr::Paren(inner) => static_type(inner, columns),
-        Expr::Function(call)
-            if call.args.len() == 1
-                && (call.name.eq_ignore_ascii_case("first")
-                    || call.name.eq_ignore_ascii_case("last")) =>
-        {
-            static_type(&call.args[0], columns)
-        }
+        // A call's type from the function registry (#3581), so
+        // `units(position).nope` is refused as `amount` has no `nope`.
+        Expr::Function(_) => comparison_type(expr, columns),
         _ => None,
     }
 }
@@ -830,13 +830,25 @@ fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
 /// (a transaction with no payee) is NULL, not an error, as there.
 ///
 /// A comparison or a `BETWEEN` bean-query has no operator for is refused
-/// here too, see [`refuse_comparison`] and [`refuse_between`].
+/// here too, see [`refuse_comparison`] and [`refuse_between`], and so is a
+/// `*` argument to any function but `count`: bean-query's grammar takes
+/// `fname '(' '*' ')'` for every function and only `count(*)` has a
+/// signature for it, so `sum(*)` is `no function matches "sum(*)" name and
+/// argument types` (#2880). A window call (an rledger extension) takes `*`
+/// only for `count` too.
+///
+/// The expressions are judged as bean-query compiles them, each one's
+/// operands before it, so a query wrong in two places fails with the error
+/// bean-query reports: `(date = 'x') = TRUE` names `equal(date, str)`, not
+/// the outer `equal(bool, bool)`.
 ///
 /// # Errors
 ///
-/// [`QueryError::Type`] for the first attribute, in clause order, that its
-/// operand's structured type lacks; [`QueryError::OperatorNotSupported`] for
-/// the first comparison between types that cannot be compared.
+/// [`QueryError::Type`] for an attribute its operand's structured type
+/// lacks, [`QueryError::OperatorNotSupported`] or
+/// [`QueryError::BetweenNotSupported`] for a comparison between types that
+/// cannot be compared, [`QueryError::UnknownFunction`] naming a call such as
+/// `sum(*)` (its name lower-cased): the first of these.
 pub(super) fn check_static_types<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
     columns: &ColumnTypes<'_>,
@@ -846,7 +858,20 @@ pub(super) fn check_static_types<'e>(
         if refused.is_some() {
             return;
         }
-        if let Expr::Attribute { operand, name } = expr
+        let call = match expr {
+            Expr::Function(call) => Some((&call.name, &call.args)),
+            Expr::Window(call) => Some((&call.name, &call.args)),
+            _ => None,
+        };
+        if let Some((name, args)) = call
+            && !name.eq_ignore_ascii_case("count")
+            && args.iter().any(|a| matches!(a, Expr::Wildcard))
+        {
+            refused = Some(QueryError::UnknownFunction(format!(
+                "{}(*)",
+                name.to_lowercase()
+            )));
+        } else if let Expr::Attribute { operand, name } = expr
             && let Some(type_name) = static_type(operand, columns)
             && let Some(attributes) = struct_attributes(type_name)
             && !attributes
@@ -861,7 +886,7 @@ pub(super) fn check_static_types<'e>(
         }
     };
     for expr in exprs {
-        super::visit_expr(expr, &mut note);
+        super::visit_expr_post_order(expr, &mut note);
     }
     refused.map_or(Ok(()), Err)
 }
@@ -882,36 +907,27 @@ const fn comparison_name(op: BinaryOperator) -> Option<&'static str> {
 
 /// Whether `expr` is a value with no type of its own until a row is read:
 /// one metadata value, which may be a string on one entry and a number on
-/// the next. bean-query types these `object`: `meta`, `entry_meta`,
-/// `any_meta`, `getitem` (and a subscript, which is `getitem`), and the
-/// two-argument `open_meta` / `commodity_meta` / `currency_meta`.
-/// `posting_meta` (rledger's name for `meta`) and `get` (for `getitem`) are
-/// the same. So is `first`, `last`, `min` or `max` of one, whose type there
-/// is its argument's.
+/// the next. bean-query types these `object`: a call every signature of
+/// which (for its number of arguments) gives one in the function registry
+/// ([`super::signatures::returns_object`]: `meta`, `entry_meta`,
+/// `any_meta`, `getitem`, the two-argument `open_meta` / `commodity_meta` /
+/// `currency_meta`, rledger's `posting_meta` and `get`), and a subscript,
+/// which is `getitem`. So is `first`, `last`, `min` or `max` of one, whose
+/// type there is its argument's.
 ///
 /// The one test both halves of the comparison rule use: the compile-time
 /// refusal ([`refuse_comparison`]) lets such an operand meet any type it
 /// can be cast to, and [`Executor::binary_op_on_operands`] casts it, so the
 /// two cannot disagree about which operands those are.
 pub(super) fn is_untyped(expr: &Expr) -> bool {
+    use super::signatures::{returns_first_argument, returns_object};
     match expr {
         Expr::Paren(inner) => is_untyped(inner),
         Expr::Subscript { .. } => true,
-        Expr::Function(call) => {
-            let named = |names: &[&str]| names.iter().any(|n| call.name.eq_ignore_ascii_case(n));
-            match call.args.as_slice() {
-                [arg] if named(&["FIRST", "LAST", "MIN", "MAX"]) => is_untyped(arg),
-                [_] => named(super::META_FUNCTIONS) || named(&["GETITEM", "GET"]),
-                [_, _] => named(&[
-                    "GETITEM",
-                    "GET",
-                    "OPEN_META",
-                    "COMMODITY_META",
-                    "CURRENCY_META",
-                ]),
-                _ => named(&["GETITEM", "GET"]),
-            }
-        }
+        Expr::Function(call) => match call.args.as_slice() {
+            [arg] if returns_first_argument(&call.name, 1) => is_untyped(arg),
+            args => returns_object(&call.name, args.len()),
+        },
         _ => false,
     }
 }
@@ -920,10 +936,11 @@ pub(super) fn is_untyped(expr: &Expr) -> bool {
 /// operator, as far as it is known before any row is read: `object` for an
 /// untyped metadata value ([`is_untyped`]), a literal's type (`NULL` for
 /// `NULL`), `bool` for a comparison or a logical operation, a column's or an
-/// attribute's declared type ([`static_type`]), `int` for `count`, and the
-/// type `sum`, `min`, `max`, `first` and `last` give their argument. `None`
-/// when it is not known here (most function results, arithmetic), which
-/// leaves the comparison to run.
+/// attribute's declared type ([`static_type`]), and a function's result
+/// type as bean-query's function registry gives it for its arguments' types
+/// ([`super::signatures::function_type`], #3581). `None` when it is not
+/// known here (arithmetic, a function result that depends on an argument
+/// whose type is not known), which leaves the comparison to run.
 ///
 /// Not `id`: its type is `int` here and `str` there (a hash), so judging it
 /// would refuse `id = 'x'`, which bean-query runs. Not a double-quoted
@@ -968,26 +985,16 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
         )
         .then_some("bool"),
         Expr::Between { .. } => Some("bool"),
-        Expr::Function(call) if call.name.eq_ignore_ascii_case("count") => Some("int"),
-        // bean-query's `sum`, `min`, `max`, `first` and `last` take their
-        // argument's type, but `sum` of an amount or a position is an
-        // inventory.
-        Expr::Function(call)
-            if call.args.len() == 1
-                && ["sum", "min", "max", "first", "last"]
-                    .iter()
-                    .any(|n| call.name.eq_ignore_ascii_case(n)) =>
-        {
-            let arg = comparison_type(&call.args[0], columns)?;
-            if call.name.eq_ignore_ascii_case("sum") {
-                match arg {
-                    "int" | "decimal" => Some(arg),
-                    "amount" | "position" | "inventory" => Some("inventory"),
-                    _ => None,
-                }
-            } else {
-                Some(arg)
-            }
+        Expr::Function(call) => {
+            let args: Vec<Option<&'static str>> = call
+                .args
+                .iter()
+                .map(|arg| match arg {
+                    Expr::Wildcard => Some("*"),
+                    arg => comparison_type(arg, columns),
+                })
+                .collect();
+            super::signatures::function_type(&call.name, &args)
         }
         Expr::Column(name) if name.eq_ignore_ascii_case("id") => None,
         _ => static_type(expr, columns),

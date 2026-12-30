@@ -1,0 +1,119 @@
+# bean-query 0.2.0 (beancount 3.2.3) function registry: name (argument types) result type.
+# `$1` is the first argument's type.
+# Written by scripts/gen-beanquery-function-signatures.py; do not edit.
+abs (inventory) inventory
+abs (position) position
+abs (decimal) decimal
+account_sortkey (str) str
+any_meta (str) object
+bool (any) bool
+close_date (str) date
+commodity (amount) str
+commodity_meta (str, str) object
+commodity_meta (str) dict
+convert (amount, str, date) amount
+convert (amount, str) amount
+convert (position, str, date) amount
+convert (position, str) amount
+convert (inventory, str, date) inventory
+convert (inventory, str) inventory
+cost (position) amount
+cost (inventory) inventory
+count (*) int
+count (any) int
+currency (amount) str
+currency_meta (str, str) object
+currency_meta (str) dict
+date (object) date
+date (str) date
+date (date) date
+date (int, int, int) date
+date_add (date, int) date
+date_bin (relativedelta, date, date) date
+date_bin (str, date, date) date
+date_diff (date, date) int
+date_part (str, date) int
+date_trunc (str, date) date
+day (date) int
+decimal (object) decimal
+decimal (str) decimal
+decimal (bool) decimal
+decimal (int) decimal
+decimal (decimal) decimal
+empty (inventory) bool
+entry_meta (str) object
+filter_currency (position, str) position
+filter_currency (inventory, str) inventory
+findfirst (str, set) str
+first (any) $1
+getitem (dict, str) object
+getitem (dict, str, any) object
+getprice (str, str, date) decimal
+getprice (str, str) decimal
+grep (str, str) str
+grepn (str, str, int) str
+has_account (str) bool
+int (object) int
+int (str) int
+int (decimal) int
+int (bool) int
+int (int) int
+interval (str) relativedelta
+joinstr (set) str
+last (any) $1
+leaf (str) str
+length (str) int
+length (set) int
+length (list) int
+lower (str) str
+max (any) $1
+maxwidth (str, int) str
+meta (str) object
+min (any) $1
+month (date) int
+neg (inventory) inventory
+neg (position) position
+neg (amount) amount
+neg (decimal) decimal
+number (amount) decimal
+only (str, inventory) amount
+open_date (str) date
+open_meta (str, str) object
+open_meta (str) dict
+parent (str) str
+parse_date (str, str) date
+parse_date (str) date
+possign (inventory, str) inventory
+possign (position, str) position
+possign (amount, str) amount
+possign (decimal, str) decimal
+quarter (date) str
+repr (any) str
+root (str, int) str
+root (str) str
+round (int, int) int
+round (int) int
+round (decimal, int) decimal
+round (decimal) decimal
+safediv (decimal, int) decimal
+safediv (decimal, decimal) decimal
+splitcomp (str, str, int) str
+str (any) str
+subst (str, str, str) str
+substr (str, int, int) str
+sum (int) $1
+sum (decimal) $1
+sum (amount) inventory
+sum (position) inventory
+sum (inventory) inventory
+today () date
+units (position) amount
+units (inventory) inventory
+upper (str) str
+value (position, date) amount
+value (position) amount
+value (inventory, date) inventory
+value (inventory) inventory
+weekday (date) str
+year (date) int
+yearmonth (date) date

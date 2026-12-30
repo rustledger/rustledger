@@ -159,7 +159,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-17 | Multi-currency inventory in CSV | O | padded per-currency slots | the inventory | #2222, §10 | none | yes |
 | Q-18 | `PIVOT BY` with `ORDER BY` / `LIMIT` | F | applied before the pivot | applied to the pivoted rows | #2219, §11 | `pivot_pipeline_order_test.rs` | yes |
 | Q-19 | A NULL `PIVOT BY` value | F | `TypeError` | a column of its own, first | #2440, §11 | `a_null_spread_value_is_the_first_column` | yes |
-| Q-20 | `sum()` over a boolean | O | `TRUE` | the count | #2214, §12 | `sum_over_booleans_test.rs` | yes |
+| Q-20 | `sum()` over a boolean | O | `TRUE`, and typed `bool`: `sum(number > 0) > 1` is `operator "greater(bool, int)" not supported` | the count, typed `int`, so it compares with numbers | #2214, #3581, §12 | `sum_over_booleans_test.rs`, `test_function_type_resolves_as_beanquery` | yes |
 | Q-21 | `ORDER BY` on positions in unlisted currencies | F | by name length | alphabetical | #2445, §15 | `order_by_amounts.rs` | yes |
 | Q-22 | `MAX` across currencies | F | tuple fallback | `ORDER BY`'s last | #2447, §15 | `min_max_amounts_test.rs` | yes |
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
@@ -732,6 +732,12 @@ conn.execute("SELECT sum(number > 0) FROM #postings").fetchall()
 
 We print the value. Reproducing `TRUE` would mean reproducing a display bug,
 and `2` is what a user asking "how many postings are positive" means.
+
+The same typing makes bean-query refuse to compare the count with a number:
+`HAVING sum(number > 0) > 1` is `operator "greater(bool, int)" not
+supported` there, since its compiler takes the sum's type to be `bool`.
+rledger's function registry types it by its value, an `int` (#3581), so the
+comparison runs.
 
 `count(number > 0)` answers a different question -- it counts non-NULL
 comparisons, so on the same data it is 4, in both tools.

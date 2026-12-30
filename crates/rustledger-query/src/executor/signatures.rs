@@ -1,0 +1,553 @@
+//! The static type of every BQL function's result (#3581).
+//!
+//! bean-query 0.2.0 registers each function with the types it takes and the
+//! type it gives (`query_env.py`: `@function(intypes, outtype)`, and the
+//! `aggregator` and `GetItem` classes), and its compiler picks the
+//! signature matching its arguments' types before any row is read
+//! (`types.function_lookup`). [`FUNCTIONS`] is that registry here: the one
+//! list the compile-time checks ([`super::evaluation::check_static_types`])
+//! and the metadata cast ([`super::evaluation::is_untyped`]) read a call's
+//! type from, and [`function_type`] resolves a call against it the way
+//! bean-query does.
+//!
+//! Every function rledger shares with bean-query has bean-query's
+//! signatures here, in its order and with its types; rledger's own
+//! functions and the argument types only rledger accepts are added with the
+//! type rledger gives them. `test_function_signatures_match_beanquery`
+//! checks the first against a snapshot of bean-query's registry
+//! (`beanquery_functions.txt`, written by
+//! `scripts/gen-beanquery-function-signatures.py`), and that every function
+//! the evaluator dispatches has an entry, so a function added without a
+//! type fails it.
+
+/// The type of a call's result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Returns {
+    /// Always this type, in bean-query's names (`str`, `int`, `decimal`,
+    /// `amount`, `object` for an untyped metadata value, ...).
+    Type(&'static str),
+    /// The type of the argument at this index: `first(x)` is `x`'s type,
+    /// and `sum(x)` of an `int` or a `decimal` too (bean-query's `SumInt`
+    /// and `SumDecimal` take their operand's `dtype`).
+    Argument(usize),
+    /// `coalesce`: any number of arguments, all of one type, which is the
+    /// result's. bean-query compiles it apart from the registry and refuses
+    /// arguments of different types (`compiler.py`, `_function`).
+    Uniform,
+}
+
+/// One signature of a function: its name (lower case), the types of its
+/// arguments, and the type of its result.
+///
+/// An argument type is a type name, `any` for any type (bean-query's
+/// `types.Any`), or `*` for `count(*)`. A [`Returns::Uniform`] signature
+/// lists no arguments: it takes any number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Signature {
+    pub(super) name: &'static str,
+    pub(super) args: &'static [&'static str],
+    pub(super) returns: Returns,
+}
+
+const fn sig(name: &'static str, args: &'static [&'static str], ty: &'static str) -> Signature {
+    Signature {
+        name,
+        args,
+        returns: Returns::Type(ty),
+    }
+}
+
+/// A signature whose result has the type of its first argument.
+const fn first_arg(name: &'static str, args: &'static [&'static str]) -> Signature {
+    Signature {
+        name,
+        args,
+        returns: Returns::Argument(0),
+    }
+}
+
+/// Every signature of every BQL function rledger evaluates.
+///
+/// bean-query's own, as its registry lists them (one function's signatures
+/// in its registration order, which decides which one an argument matching
+/// two of them takes), then, marked, what rledger adds. Window functions
+/// (`row_number() OVER ...`) are not calls of this kind and are not here.
+pub(super) const FUNCTIONS: &[Signature] = &[
+    sig("abs", &["inventory"], "inventory"),
+    sig("abs", &["position"], "position"),
+    sig("abs", &["decimal"], "decimal"),
+    // rledger: an integer stays one.
+    sig("abs", &["int"], "int"),
+    sig("account_sortkey", &["str"], "str"),
+    sig("any_meta", &["str"], "object"),
+    sig("bool", &["any"], "bool"),
+    sig("close_date", &["str"], "date"),
+    sig("commodity", &["amount"], "str"),
+    sig("commodity_meta", &["str", "str"], "object"),
+    sig("commodity_meta", &["str"], "dict"),
+    sig("convert", &["amount", "str", "date"], "amount"),
+    sig("convert", &["amount", "str"], "amount"),
+    sig("convert", &["position", "str", "date"], "amount"),
+    sig("convert", &["position", "str"], "amount"),
+    sig("convert", &["inventory", "str", "date"], "inventory"),
+    sig("convert", &["inventory", "str"], "inventory"),
+    sig("cost", &["position"], "amount"),
+    sig("cost", &["inventory"], "inventory"),
+    // rledger: an amount is its own cost.
+    sig("cost", &["amount"], "amount"),
+    sig("count", &["*"], "int"),
+    sig("count", &["any"], "int"),
+    sig("currency", &["amount"], "str"),
+    sig("currency_meta", &["str", "str"], "object"),
+    sig("currency_meta", &["str"], "dict"),
+    sig("date", &["object"], "date"),
+    sig("date", &["str"], "date"),
+    sig("date", &["date"], "date"),
+    sig("date", &["int", "int", "int"], "date"),
+    sig("date_add", &["date", "int"], "date"),
+    sig("date_bin", &["relativedelta", "date", "date"], "date"),
+    sig("date_bin", &["str", "date", "date"], "date"),
+    sig("date_diff", &["date", "date"], "int"),
+    sig("date_part", &["str", "date"], "int"),
+    sig("date_trunc", &["str", "date"], "date"),
+    sig("day", &["date"], "int"),
+    sig("decimal", &["object"], "decimal"),
+    sig("decimal", &["str"], "decimal"),
+    sig("decimal", &["bool"], "decimal"),
+    sig("decimal", &["int"], "decimal"),
+    sig("decimal", &["decimal"], "decimal"),
+    sig("empty", &["inventory"], "bool"),
+    sig("entry_meta", &["str"], "object"),
+    sig("filter_currency", &["position", "str"], "position"),
+    sig("filter_currency", &["inventory", "str"], "inventory"),
+    sig("findfirst", &["str", "set"], "str"),
+    first_arg("first", &["any"]),
+    sig("getitem", &["dict", "str"], "object"),
+    sig("getitem", &["dict", "str", "any"], "object"),
+    sig("getprice", &["str", "str", "date"], "decimal"),
+    sig("getprice", &["str", "str"], "decimal"),
+    sig("grep", &["str", "str"], "str"),
+    sig("grepn", &["str", "str", "int"], "str"),
+    sig("has_account", &["str"], "bool"),
+    sig("int", &["object"], "int"),
+    sig("int", &["str"], "int"),
+    sig("int", &["decimal"], "int"),
+    sig("int", &["bool"], "int"),
+    sig("int", &["int"], "int"),
+    sig("interval", &["str"], "relativedelta"),
+    sig("joinstr", &["set"], "str"),
+    first_arg("last", &["any"]),
+    sig("leaf", &["str"], "str"),
+    sig("length", &["str"], "int"),
+    sig("length", &["set"], "int"),
+    sig("length", &["list"], "int"),
+    sig("lower", &["str"], "str"),
+    first_arg("max", &["any"]),
+    sig("maxwidth", &["str", "int"], "str"),
+    sig("meta", &["str"], "object"),
+    first_arg("min", &["any"]),
+    sig("month", &["date"], "int"),
+    sig("neg", &["inventory"], "inventory"),
+    sig("neg", &["position"], "position"),
+    sig("neg", &["amount"], "amount"),
+    sig("neg", &["decimal"], "decimal"),
+    // rledger: an integer stays one.
+    sig("neg", &["int"], "int"),
+    sig("number", &["amount"], "decimal"),
+    sig("only", &["str", "inventory"], "amount"),
+    sig("open_date", &["str"], "date"),
+    sig("open_meta", &["str", "str"], "object"),
+    sig("open_meta", &["str"], "dict"),
+    sig("parent", &["str"], "str"),
+    sig("parse_date", &["str", "str"], "date"),
+    sig("parse_date", &["str"], "date"),
+    sig("possign", &["inventory", "str"], "inventory"),
+    sig("possign", &["position", "str"], "position"),
+    sig("possign", &["amount", "str"], "amount"),
+    sig("possign", &["decimal", "str"], "decimal"),
+    sig("quarter", &["date"], "str"),
+    sig("root", &["str", "int"], "str"),
+    sig("root", &["str"], "str"),
+    sig("round", &["int", "int"], "int"),
+    sig("round", &["int"], "int"),
+    sig("round", &["decimal", "int"], "decimal"),
+    sig("round", &["decimal"], "decimal"),
+    sig("safediv", &["decimal", "int"], "decimal"),
+    sig("safediv", &["decimal", "decimal"], "decimal"),
+    sig("splitcomp", &["str", "str", "int"], "str"),
+    sig("str", &["any"], "str"),
+    sig("subst", &["str", "str", "str"], "str"),
+    sig("substr", &["str", "int", "int"], "str"),
+    // rledger: the end is optional.
+    sig("substr", &["str", "int"], "str"),
+    // rledger: the sum of booleans is their count of TRUE, an integer
+    // (#2214). bean-query takes a `bool` as an `int` here, and so types the
+    // sum `bool`, its operand's type, though the value it computes is an
+    // integer; this signature, ahead of the `int` one, types it by its value.
+    sig("sum", &["bool"], "int"),
+    first_arg("sum", &["int"]),
+    first_arg("sum", &["decimal"]),
+    sig("sum", &["amount"], "inventory"),
+    sig("sum", &["position"], "inventory"),
+    sig("sum", &["inventory"], "inventory"),
+    sig("today", &[], "date"),
+    sig("units", &["position"], "amount"),
+    sig("units", &["inventory"], "inventory"),
+    // rledger: an amount is its own units.
+    sig("units", &["amount"], "amount"),
+    sig("upper", &["str"], "str"),
+    sig("value", &["position", "date"], "amount"),
+    sig("value", &["position"], "amount"),
+    sig("value", &["inventory", "date"], "inventory"),
+    sig("value", &["inventory"], "inventory"),
+    // rledger: the second argument may name the currency to value in.
+    sig("value", &["position", "str"], "amount"),
+    sig("value", &["inventory", "str"], "inventory"),
+    sig("weekday", &["date"], "str"),
+    sig("year", &["date"], "int"),
+    sig("yearmonth", &["date"], "date"),
+    // rledger's own functions, which bean-query does not have.
+    sig("account_depth", &["str"], "int"),
+    sig("avg", &["int"], "decimal"),
+    sig("avg", &["decimal"], "decimal"),
+    Signature {
+        name: "coalesce",
+        args: &[],
+        returns: Returns::Uniform,
+    },
+    sig("endswith", &["str", "str"], "bool"),
+    sig("get", &["dict", "str"], "object"),
+    sig("get", &["dict", "str", "any"], "object"),
+    sig("posting_meta", &["str"], "object"),
+    sig("startswith", &["str", "str"], "bool"),
+    sig("substring", &["str", "int", "int"], "str"),
+    sig("substring", &["str", "int"], "str"),
+    sig("trim", &["str"], "str"),
+    sig("weight", &["position"], "amount"),
+    sig("weight", &["amount"], "amount"),
+    sig("weight", &["inventory"], "inventory"),
+    sig("ymonth", &["date"], "str"),
+];
+
+/// The types a value of type `ty` is also taken as when a signature is
+/// matched, most specific first: bean-query's `_bases`, the Python classes
+/// in the type's method resolution order.
+///
+/// A `bool` is an `int` (Python's `bool` subclasses `int`); a `metadata`
+/// map (`entry.meta`, bean-query's `Metadata(dict)`) is a `dict`; `NULL`
+/// is only an `object`. A `set[str]` (`accounts`) is taken as a `set`:
+/// bean-query fails with an internal error on any function of one
+/// (`length(accounts)` raises `__mro__`), which leaves rledger nothing to
+/// follow there, and a set of strings is a set.
+fn bases(ty: &'static str) -> impl Iterator<Item = &'static str> + Clone {
+    let parent = match ty {
+        "bool" => Some("int"),
+        "metadata" => Some("dict"),
+        "set[str]" => Some("set"),
+        _ => None,
+    };
+    std::iter::once(if ty == "NULL" { "object" } else { ty }).chain(parent)
+}
+
+/// Whether a signature argument of type `declared` takes an operand taken as
+/// `ty`: the same type, or `any`, which takes every type but `*` (bean-query's
+/// `AnyType` equals any type, and `*` is a type of its own there).
+fn accepts(declared: &str, ty: &str) -> bool {
+    declared == ty || (declared == "any" && ty != "*")
+}
+
+/// The result type of `signature` applied to arguments of `args`' types.
+fn result_type(signature: &Signature, args: &[Option<&'static str>]) -> Option<&'static str> {
+    match signature.returns {
+        Returns::Type(ty) => Some(ty),
+        Returns::Argument(index) => args.get(index).copied().flatten(),
+        Returns::Uniform => None,
+    }
+}
+
+/// The type of a call to `name` with arguments of `args`' types (`None` for
+/// an argument whose type is not known before a row is read), as bean-query's
+/// compiler gives it; `None` when it cannot be told.
+///
+/// With every argument's type known, the first signature matching them, as
+/// `types.function_lookup` finds it: each argument's [`bases`] in turn, the
+/// first argument's slowest, and the signatures in [`FUNCTIONS`] order for
+/// each combination. `coalesce` has its arguments' one type.
+///
+/// Otherwise the type every signature of that many arguments that the
+/// known arguments fit gives, if they all give one: `has_account(x)` is a
+/// `bool` whatever `x` is, `units(x)` of an unknown `x` may be an amount or
+/// an inventory and so is not known. When the arguments fit no signature
+/// (bean-query refuses the call, `no function matches "length(object)"`;
+/// rledger evaluates it, and many such calls answer), every signature of
+/// that many arguments is asked instead, so `length(meta('k')) = 'x'` is
+/// still refused, as there, if for another reason.
+pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option<&'static str> {
+    let overloads: Vec<&Signature> = FUNCTIONS
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case(name))
+        .collect();
+    if overloads
+        .iter()
+        .any(|s| matches!(s.returns, Returns::Uniform))
+    {
+        let first = args.first().copied().flatten()?;
+        return args.iter().all(|ty| *ty == Some(first)).then_some(first);
+    }
+    let overloads: Vec<&Signature> = overloads
+        .into_iter()
+        .filter(|s| s.args.len() == args.len())
+        .collect();
+    if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
+        let mut combination = Vec::with_capacity(known.len());
+        if let Some(found) = first_match(&overloads, &known, &mut combination) {
+            return result_type(found, args);
+        }
+    }
+    let fits = |s: &&&Signature| {
+        s.args
+            .iter()
+            .zip(args)
+            .all(|(declared, ty)| ty.is_none_or(|ty| bases(ty).any(|base| accepts(declared, base))))
+    };
+    let fitting: Vec<&Signature> = overloads.iter().filter(fits).copied().collect();
+    let candidates = if fitting.is_empty() {
+        overloads
+    } else {
+        fitting
+    };
+    let mut types = candidates.iter().map(|s| result_type(s, args));
+    let first = types.next()??;
+    types.all(|ty| ty == Some(first)).then_some(first)
+}
+
+/// The first of `overloads` matching some combination of the [`bases`] of
+/// `args`, the combinations in `itertools.product` order.
+fn first_match<'s>(
+    overloads: &[&'s Signature],
+    args: &[&'static str],
+    combination: &mut Vec<&'static str>,
+) -> Option<&'s Signature> {
+    let Some((ty, rest)) = args.split_first() else {
+        return overloads.iter().copied().find(|s| {
+            s.args
+                .iter()
+                .zip(combination.iter())
+                .all(|(declared, ty)| accepts(declared, ty))
+        });
+    };
+    for base in bases(ty) {
+        combination.push(base);
+        let found = first_match(overloads, rest, combination);
+        combination.pop();
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// Whether every signature of `name` taking `arity` arguments gives an
+/// untyped metadata value (`object`), so that a call of it is one whatever
+/// its arguments: `meta(key)`, `getitem(map, key)`, the two-argument
+/// `open_meta`. `false` when there is no such signature.
+pub(super) fn returns_object(name: &str, arity: usize) -> bool {
+    let mut overloads = FUNCTIONS
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.args.len() == arity)
+        .peekable();
+    overloads.peek().is_some() && overloads.all(|s| s.returns == Returns::Type("object"))
+}
+
+/// Whether every signature of `name` taking `arity` arguments gives its
+/// first argument's type: `first`, `last`, `min` and `max`.
+pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
+    let mut overloads = FUNCTIONS
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.args.len() == arity)
+        .peekable();
+    overloads.peek().is_some() && overloads.all(|s| s.returns == Returns::Argument(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FUNCTIONS, Returns, function_type};
+    use std::collections::BTreeSet;
+
+    /// bean-query 0.2.0's registry, as `scripts/gen-beanquery-function-signatures.py`
+    /// prints it: `(name, argument types, result type)`, `$1` for the first
+    /// argument's type.
+    fn beanquery_signatures() -> Vec<(String, Vec<String>, String)> {
+        include_str!("beanquery_functions.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+            .map(|line| {
+                let (name, rest) = line.split_once(" (").expect("name (");
+                let (args, result) = rest.split_once(") ").expect(") result");
+                let args = if args.is_empty() {
+                    Vec::new()
+                } else {
+                    args.split(", ").map(String::from).collect()
+                };
+                (name.to_string(), args, result.to_string())
+            })
+            .collect()
+    }
+
+    /// Every function name the evaluator dispatches on, lower-cased: the
+    /// arms of `evaluate_function` (the per-row path) and of
+    /// `evaluate_function_on_values` (every other function).
+    fn evaluator_function_names() -> BTreeSet<String> {
+        let source = include_str!("mod.rs");
+        let body = |start: &str, end: &str| -> &str {
+            source
+                .split_once(start)
+                .and_then(|(_, rest)| rest.split_once(end))
+                .unwrap_or_else(|| panic!("`{start}` is not where this test expects it"))
+                .0
+        };
+        let bodies = [
+            body("fn evaluate_function(", "fn evaluate_on_argument_values("),
+            body(
+                "fn evaluate_function_on_values(",
+                "_ => Err(QueryError::UnknownFunction(name.to_string())),",
+            ),
+        ];
+        let arm =
+            regex::Regex::new(r#"(?m)^\s*("[A-Z_]+"(?:\s*\|\s*"[A-Z_]+")*)\s*(?:if [^\n]*)?=>"#)
+                .expect("arm regex");
+        let name = regex::Regex::new(r#""([A-Z_]+)""#).expect("name regex");
+        bodies
+            .iter()
+            .flat_map(|body| arm.captures_iter(body))
+            .flat_map(|arm| {
+                name.captures_iter(arm.get(1).map_or("", |m| m.as_str()))
+                    .map(|c| c[1].to_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn result_name(returns: Returns) -> String {
+        match returns {
+            Returns::Type(ty) => ty.to_string(),
+            Returns::Argument(index) => format!("${}", index + 1),
+            Returns::Uniform => "uniform".to_string(),
+        }
+    }
+
+    /// The drift guard of #3581: every function the evaluator dispatches
+    /// has a type in `FUNCTIONS` (and nothing else does), so a function
+    /// added without one fails here; and every function rledger shares with
+    /// bean-query has exactly bean-query's signatures there, in its order,
+    /// with its result types, against the checked-in snapshot of its
+    /// registry. rledger's own signatures of a shared function (an argument
+    /// type only it accepts) may come in between.
+    #[test]
+    fn test_function_signatures_match_beanquery() {
+        let implemented = evaluator_function_names();
+        // Not vacuous if the dispatch is reshaped: names from both bodies,
+        // a multi-name arm and a guarded arm among them.
+        for name in [
+            "has_account",
+            "meta",
+            "posting_meta",
+            "weight",
+            "get",
+            "sum",
+            "yearmonth",
+        ] {
+            assert!(
+                implemented.contains(name),
+                "{name} not found in {implemented:?}"
+            );
+        }
+        let declared: BTreeSet<String> = FUNCTIONS.iter().map(|s| s.name.to_string()).collect();
+        assert_eq!(
+            implemented.difference(&declared).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "functions the evaluator dispatches without a type in FUNCTIONS"
+        );
+        assert_eq!(
+            declared.difference(&implemented).collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "functions in FUNCTIONS the evaluator does not dispatch"
+        );
+
+        let beanquery = beanquery_signatures();
+        assert!(
+            beanquery.len() > 100,
+            "the snapshot came back: {beanquery:?}"
+        );
+        let names: BTreeSet<&str> = beanquery.iter().map(|(n, _, _)| n.as_str()).collect();
+        // bean-query's functions rledger does not have, listed so one it
+        // gains (or a new one there) is noticed.
+        let missing: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| !declared.contains(*name))
+            .collect();
+        assert_eq!(missing, ["repr"]);
+
+        for name in names.iter().filter(|name| declared.contains(**name)) {
+            let theirs: Vec<(Vec<String>, String)> = beanquery
+                .iter()
+                .filter(|(n, _, _)| n == name)
+                .map(|(_, args, result)| (args.clone(), result.clone()))
+                .collect();
+            let ours: Vec<(Vec<String>, String)> = FUNCTIONS
+                .iter()
+                .filter(|s| s.name == *name)
+                .map(|s| {
+                    (
+                        s.args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>(),
+                        result_name(s.returns),
+                    )
+                })
+                .filter(|(args, _)| theirs.iter().any(|(their_args, _)| their_args == args))
+                .collect();
+            assert_eq!(ours, theirs, "{name}");
+        }
+    }
+
+    /// Resolution as bean-query's `function_lookup` does it, and what is
+    /// left unknown.
+    #[test]
+    fn test_function_type_resolves_as_beanquery() {
+        let cases: &[(&str, &[Option<&'static str>], Option<&str>)] = &[
+            ("units", &[Some("position")], Some("amount")),
+            ("units", &[Some("inventory")], Some("inventory")),
+            // Could be either: not known.
+            ("units", &[None], None),
+            // One type whatever the argument.
+            ("has_account", &[None], Some("bool")),
+            ("HAS_ACCOUNT", &[Some("str")], Some("bool")),
+            ("count", &[Some("*")], Some("int")),
+            ("first", &[Some("date")], Some("date")),
+            ("first", &[None], None),
+            ("sum", &[Some("int")], Some("int")),
+            ("sum", &[Some("decimal")], Some("decimal")),
+            ("sum", &[Some("position")], Some("inventory")),
+            // rledger's sum of booleans is an integer (#2214).
+            ("sum", &[Some("bool")], Some("int")),
+            // A bool is an int: bean-query's `round(int)`.
+            ("round", &[Some("bool")], Some("int")),
+            // An entry's metadata is a dict.
+            ("getitem", &[Some("metadata"), Some("str")], Some("object")),
+            ("open_meta", &[Some("str")], Some("dict")),
+            ("open_meta", &[Some("str"), Some("str")], Some("object")),
+            ("length", &[Some("set[str]")], Some("int")),
+            // No signature matches: the one type all of that arity give.
+            ("length", &[Some("object")], Some("int")),
+            ("abs", &[Some("str")], None),
+            ("coalesce", &[Some("str"), Some("str")], Some("str")),
+            ("coalesce", &[Some("str"), None], None),
+            ("coalesce", &[Some("object"), Some("int")], None),
+            ("today", &[], Some("date")),
+            ("nonexistent", &[Some("str")], None),
+        ];
+        for (name, args, expected) in cases {
+            assert_eq!(function_type(name, args), *expected, "{name}({args:?})");
+        }
+    }
+}

@@ -216,7 +216,7 @@ impl Value {
             Self::Inventory(_) => "inventory",
             Self::StringSet(_) | Self::Set(_) => "set",
             Self::Metadata(_) | Self::TableMeta(_) => "dict",
-            Self::Interval(_) => "interval",
+            Self::Interval(_) => "relativedelta",
             Self::Object(_) | Self::Null => "object",
         }
     }

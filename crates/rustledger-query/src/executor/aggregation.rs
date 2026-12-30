@@ -24,73 +24,80 @@ impl<'a> Executor<'a> {
             || query.having.is_some()
     }
 
-    /// Refuse aggregates where bean-query's compiler refuses them, with its
-    /// messages (beanquery 0.2.0, `compiler.py`): in WHERE and FROM, as a
-    /// GROUP BY expression or a GROUP BY reference (ordinal or name) to an
-    /// aggregate target, and an aggregate of an aggregate in a target. Each
-    /// was accepted and answered something plausible and wrong: `WHERE
-    /// count(*) > 1` an empty result, `GROUP BY count(*)` one row (#2827).
+    /// Refuse an aggregate in a `WHERE` or `FROM` filter, as bean-query's
+    /// compiler does (beanquery 0.2.0, `compiler.py`): `aggregates are not
+    /// allowed in WHERE clause`. `WHERE count(*) > 1` answered an empty
+    /// result (#2827).
     ///
     /// # Errors
     ///
-    /// [`QueryError::Aggregation`] naming the misplaced aggregate.
-    pub(super) fn check_aggregate_placement(
-        query: &crate::ast::SelectQuery,
-    ) -> Result<(), QueryError> {
-        let refuse = |message: String| Err(QueryError::Aggregation(message));
-        if query
-            .where_clause
-            .as_ref()
-            .is_some_and(Self::is_aggregate_expr)
-        {
-            return refuse("aggregates are not allowed in WHERE clause".to_string());
-        }
-        if query
-            .from
-            .as_ref()
-            .and_then(|from| from.filter.as_ref())
-            .is_some_and(Self::is_aggregate_expr)
-        {
-            return refuse("aggregates are not allowed in FROM clause".to_string());
-        }
-        for target in &query.targets {
-            if Self::has_aggregate_of_aggregate(&target.expr) {
-                return refuse("aggregates of aggregates are not allowed".to_string());
-            }
-        }
-        let names: HashMap<String, &Expr> = query
-            .targets
-            .iter()
-            .filter_map(|t| t.alias.as_ref().map(|a| (a.to_uppercase(), &t.expr)))
-            .collect();
-        for column in query.group_by.iter().flatten() {
-            // A reference to a target, by 1-based position or by name. An
-            // out-of-range position is reported where it is resolved.
-            let referenced = match column {
-                Expr::Literal(Literal::Integer(n)) => usize::try_from(*n)
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .and_then(|i| query.targets.get(i))
-                    .map(|t| &t.expr),
-                Expr::Column(name) => names.get(&name.to_uppercase()).copied(),
-                _ => None,
-            };
-            match referenced {
-                Some(target) if Self::is_aggregate_expr(target) => {
-                    return refuse(format!(
-                        "GROUP-BY expressions may not reference aggregates: \"{column}\""
-                    ));
-                }
-                Some(_) => {}
-                None if Self::is_aggregate_expr(column) => {
-                    return refuse(format!(
-                        "GROUP-BY expressions may not be aggregates: \"{column}\""
-                    ));
-                }
-                None => {}
-            }
+    /// [`QueryError::Aggregation`] naming `clause`.
+    pub(super) fn refuse_aggregate_in(expr: &Expr, clause: &str) -> Result<(), QueryError> {
+        if Self::is_aggregate_expr(expr) {
+            return Err(QueryError::Aggregation(format!(
+                "aggregates are not allowed in {clause} clause"
+            )));
         }
         Ok(())
+    }
+
+    /// Refuse an aggregate of an aggregate in a target, as bean-query's
+    /// `_compile_targets` does (#2827).
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::Aggregation`].
+    pub(super) fn refuse_aggregate_of_aggregate(expr: &Expr) -> Result<(), QueryError> {
+        if Self::has_aggregate_of_aggregate(expr) {
+            return Err(QueryError::Aggregation(
+                "aggregates of aggregates are not allowed".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse a GROUP BY item that is an aggregate, or a reference (ordinal
+    /// or name) to an aggregate target, as bean-query's `_compile_group_by`
+    /// does. `GROUP BY count(*)` answered one row (#2827).
+    ///
+    /// # Errors
+    ///
+    /// [`QueryError::Aggregation`] naming the item.
+    pub(super) fn refuse_aggregate_group(
+        query: &crate::ast::SelectQuery,
+        column: &Expr,
+    ) -> Result<(), QueryError> {
+        // A reference to a target, by 1-based position or by name. An
+        // out-of-range position is reported where it is resolved.
+        let referenced = match column {
+            Expr::Literal(Literal::Integer(n)) => usize::try_from(*n)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| query.targets.get(i))
+                .map(|t| &t.expr),
+            Expr::Column(name) => query
+                .targets
+                .iter()
+                // The last target of that name, as a map of names keeps it.
+                .rfind(|t| {
+                    t.alias
+                        .as_ref()
+                        .is_some_and(|alias| alias.to_uppercase() == name.to_uppercase())
+                })
+                .map(|t| &t.expr),
+            _ => None,
+        };
+        let refuse = |message: String| Err(QueryError::Aggregation(message));
+        match referenced {
+            Some(target) if Self::is_aggregate_expr(target) => refuse(format!(
+                "GROUP-BY expressions may not reference aggregates: \"{column}\""
+            )),
+            Some(_) => Ok(()),
+            None if Self::is_aggregate_expr(column) => refuse(format!(
+                "GROUP-BY expressions may not be aggregates: \"{column}\""
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Refuse an aggregate query that computes a non-aggregate expression

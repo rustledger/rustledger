@@ -193,6 +193,15 @@ booleans (`(number > 0) = TRUE`; use the condition itself, or `NOT`),
 `NULL` (use `IS NULL`), amounts, positions, inventories, sets and metadata
 maps (`operator "equal(amount, amount)" not supported`).
 
+A function's result has its type before any row is read too, the one
+bean-query's function registry gives it for its arguments: `year(date) =
+'2024'` is `equal(int, str)`, `quarter(date) = 1` is `equal(str, int)` (a
+quarter is `2024-Q1`), `units(position) = units(position)` is
+`equal(amount, amount)` and `has_account('Assets:Cash') = TRUE` is
+`equal(bool, bool)` (use `has_account('Assets:Cash')` itself). An entry's
+metadata map is named `metadata` there (`entry.meta = entry.meta` is
+`equal(metadata, metadata)`), the `meta` column `dict`.
+
 `x BETWEEN a AND b` takes the same types: three numbers, three dates or
 three strings. `date BETWEEN '2024-01-01' AND '2024-12-31'` is refused with
 `operator "date BETWEEN str AND str" not supported`; write the dates bare.

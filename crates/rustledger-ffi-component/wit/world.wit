@@ -321,6 +321,10 @@ interface types {
     /// by quantity, largest first. These are the positions `rledger query`
     /// prints for the same cell.
     inventory(list<position>),
+    /// The strings of a set or of a list, in the value's order: a set's
+    /// (`tags`, `other_accounts`; column datatype `set`) sorted, a list's
+    /// (`open.currencies`; datatype `list`) as the `open` directive declares
+    /// them.
     string-set(list<string>),
     metadata(list<tuple<string, string>>),
     interval(interval),

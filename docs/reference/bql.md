@@ -123,7 +123,7 @@ A structured value takes `.name` to read one of its fields, as in bean-query. At
 | position (`position`) | `units` (an amount), `cost` (a cost, `NULL` without one) |
 | cost (`position.cost`) | `number` (per unit), `currency`, `date`, `label` |
 | transaction (`entry`) | `date`, `flag`, `payee`, `narration`, `tags`, `links`, `meta`, `accounts` |
-| `open` on `#accounts` | `date`, `account`, `currencies`, `booking`, `meta` |
+| `open` on `#accounts` | `date`, `account`, `currencies` (a list, in the order the directive declares them: `['USD', 'EUR']`; `NULL` when it names none), `booking`, `meta` |
 | `close` on `#accounts` | `date`, `account`, `meta` |
 | date (`date`, `open.date`, `position.cost.date`, ...) | `year`, `month`, `day` |
 
@@ -572,7 +572,9 @@ prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,
 sorted and joined with `,` (`t1,t2`), the same string as `joinstr()` and the
 CSV cell; metadata or an `entry` reads as its cell does (`{key: value}`).
 bean-query prints the Python repr of each (`frozenset({'t1'})`). `other_accounts` is a list, as in
-bean-query, and reads as it does there: `['Income:Bonus', 'Income:Job']`.
+bean-query, and reads as it does there: `['Income:Bonus', 'Income:Job']`. So is
+`open.currencies`, in the order the `open` directive declares them:
+`['USD', 'EUR', 'CAD']`.
 
 `repr(x)` is Python's `repr()` of the value, as in bean-query:
 `Decimal('10')`, `'Assets:Cash'`, `datetime.date(2024, 1, 2)`, `1`, `True`,
@@ -1027,6 +1029,10 @@ The JSON output's shape (positional rows, and how amounts, positions and
 inventories are written) is described in the
 [Integration Guide](../guides/integration.md#json-output). An inventory cell
 lists the same positions text and CSV print for it, with their costs.
+
+In CSV, a row whose one field is empty (an empty string, `NULL`, an empty
+set) is written `""`, as Python's `csv` writes it for bean-query, so a CSV
+reader does not skip it as a blank line.
 
 ## Tips
 

@@ -2293,7 +2293,7 @@ impl<'a> Executor<'a> {
                 match &args[0] {
                     // Count Unicode characters, not UTF-8 bytes (matches beanquery).
                     Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
-                    Value::StringSet(s) | Value::StringList(s) => {
+                    Value::StringSet(s) | Value::StringList(s) | Value::List(s) => {
                         Ok(Value::Integer(s.len() as i64))
                     }
                     Value::Null => Ok(Value::Null),
@@ -3398,9 +3398,11 @@ impl<'a> Executor<'a> {
                             sorted.sort_unstable();
                             parts.extend(sorted.into_iter().cloned());
                         }
-                        // A list (`other_accounts`) joins in its own order,
-                        // as Python's join of a list does.
-                        Value::StringList(ss) => parts.extend(ss.iter().cloned()),
+                        // A list (`other_accounts`, `open.currencies`) joins
+                        // in its own order, as Python's join of a list does.
+                        // bean-query's `joinstr` takes no `list`, so of
+                        // `open.currencies` this is the Q-40 extension (#3609).
+                        Value::StringList(ss) | Value::List(ss) => parts.extend(ss.iter().cloned()),
                         Value::Null => {}
                         other => parts.push(Self::value_to_string(other)),
                     }

@@ -192,6 +192,35 @@ fn query_row_count_matches_executor() -> Result<()> {
     Ok(())
 }
 
+/// `open.currencies` crosses the component in the order the `open` directive
+/// declares them, with column datatype `list`, as bean-query types it
+/// (#3609); it was sorted, datatype `set`. The `string-set` case carries it.
+#[test]
+fn query_open_currencies_keep_declared_order() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let ledger = "2024-01-01 open Assets:Cash USD,EUR,CAD\n";
+    let q = "SELECT open.currencies FROM #accounts";
+    let (mut store, inst) = instantiate()?;
+    let result = inst
+        .rustledger_ledger_ledger()
+        .call_query(&mut store, ledger, q)?;
+    assert!(
+        result.errors.is_empty(),
+        "query errored: {:?}",
+        result.errors
+    );
+    assert_eq!(result.columns[0].datatype, "list");
+    match &result.rows[0][0] {
+        rustledger::ledger::types::QueryValue::StringSet(items) => {
+            assert_eq!(items, &["USD", "EUR", "CAD"]);
+        }
+        other => panic!("open.currencies must cross as query-value::string-set, got {other:?}"),
+    }
+    Ok(())
+}
+
 /// An interval cell crosses the component as `relativedelta`'s years,
 /// months and days (WIT 6.0.0, #3602), the fields the native executor holds:
 /// months and days added together are one interval, months past eleven fold

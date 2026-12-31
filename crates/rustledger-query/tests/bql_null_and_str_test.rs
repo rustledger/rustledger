@@ -276,8 +276,9 @@ fn test_joinstr_joins_with_a_bare_comma() {
     assert_eq!(rows[1], [s(""), s(""), s("Income:Job"), s("")]);
     let rows = run("SELECT joinstr(accounts) FROM #transactions");
     assert_eq!(rows[0], [s("Assets:Cash,Income:Bonus,Income:Job")]);
+    // A list (`open.currencies`, #3609) joins in its declared order.
     let rows = run("SELECT joinstr(open.currencies) FROM #accounts WHERE account = 'Assets:Cash'");
-    assert_eq!(rows[0], [s("EUR,USD")]);
+    assert_eq!(rows[0], [s("USD,EUR")]);
 }
 
 /// `str()` of a set is its `joinstr()`, on every row and every set column:
@@ -316,9 +317,12 @@ fn test_str_of_a_set_is_its_joinstr() {
     }
     assert_eq!(rows[0][0], s("a,b,c"));
     assert_eq!(rows[1][0], s(""));
+    // `open.currencies` is no set but a list, as in bean-query (#3609): its
+    // `str()` is the Python list, in declared order, and its `joinstr()`
+    // (an rledger extension, Q-40) its members in that order.
     let rows = run(
         "SELECT str(open.currencies), joinstr(open.currencies) FROM #accounts \
          WHERE account = 'Assets:Cash'",
     );
-    assert_eq!(rows[0], [s("EUR,USD"), s("EUR,USD")]);
+    assert_eq!(rows[0], [s("['USD', 'EUR']"), s("USD,EUR")]);
 }

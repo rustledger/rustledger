@@ -299,8 +299,12 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
                 .collect(),
         },
         // `other_accounts`, a list in bean-query, goes out as the set its
-        // registry types it (#3592), as it always has.
-        Value::StringSet(set) | Value::StringList(set) => CellValue::StringSet(set.clone()),
+        // registry types it (#3592), as it always has. `open.currencies`,
+        // a list there typed `list`, goes out as the same JSON array, its
+        // members in the order the directive declares them (#3609).
+        Value::StringSet(set) | Value::StringList(set) | Value::List(set) => {
+            CellValue::StringSet(set.clone())
+        }
         Value::Set(values) => {
             CellValue::Set(values.iter().map(|v| Box::new(value_to_cell(v))).collect())
         }
@@ -903,5 +907,33 @@ mod tests {
         assert_eq!(txn["postings"][1]["units"], wire("-6.250", "EUR"), "{txn}");
         assert_eq!(of("balance")["amount"], wire("-6.250", "EUR"));
         assert_eq!(of("price")["amount"], wire("1.2300", "EUR"));
+    }
+
+    /// `open.currencies` reaches JS as an array in the order the directive
+    /// declares them, as the CLI's JSON has it (#3609): it was sorted.
+    #[test]
+    fn test_open_currencies_cell_keeps_declared_order() {
+        let result = parse_beancount("2024-01-01 open Assets:Cash USD,EUR,CAD\n");
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let directives: Vec<Directive> =
+            result.directives.iter().map(|d| d.value.clone()).collect();
+        let rows = rustledger_query::Executor::new(&directives)
+            .execute(
+                &rustledger_query::parse("SELECT open.currencies, currencies FROM #accounts")
+                    .expect("parses"),
+            )
+            .expect("runs")
+            .rows;
+        let cells: Vec<serde_json::Value> = rows[0]
+            .iter()
+            .map(|v| serde_json::to_value(value_to_cell(v)).unwrap())
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                serde_json::json!(["USD", "EUR", "CAD"]),
+                serde_json::json!(["USD", "EUR", "CAD"])
+            ]
+        );
     }
 }

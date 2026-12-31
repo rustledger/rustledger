@@ -803,7 +803,9 @@ pub enum CellValue {
     /// Inventory, as its positions: same-key lots netted, a lot sold down to
     /// zero left out, in display order (`rustledger_query::output_positions`).
     Inventory { positions: Vec<PositionValue> },
-    /// Set of strings.
+    /// A set or a list of strings, as a JSON array: a set's members sorted,
+    /// a list's in its own order (`open.currencies`: as the directive
+    /// declares them).
     StringSet(Vec<String>),
     /// Generic set of values (for IN operator).
     Set(Vec<Box<Self>>),

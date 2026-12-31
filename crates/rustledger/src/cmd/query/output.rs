@@ -459,7 +459,7 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
                     self.push_position(pos.number, pos.lot, out);
                 }
             }
-            Value::StringSet(set) => {
+            Value::StringSet(set) | Value::StringList(set) => {
                 for (i, s) in set.iter().enumerate() {
                     if i > 0 {
                         out.push_str(", ");
@@ -538,7 +538,7 @@ fn value_to_json(value: &Value) -> serde_json::Value {
             lot: p,
         }),
         Value::Inventory(_) => serde_json_value(&JsonCell(value)),
-        Value::StringSet(set) => serde_json::json!(set),
+        Value::StringSet(set) | Value::StringList(set) => serde_json::json!(set),
         Value::Set(values) => {
             let arr: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();
             serde_json::Value::Array(arr)

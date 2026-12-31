@@ -2067,14 +2067,6 @@ impl<'a> Executor<'a> {
             // COALESCE short-circuits on its raw argument expressions and must
             // NOT pre-evaluate every argument, so it stays on the lazy path.
             "COALESCE" => self.eval_coalesce(func, ctx),
-            // `repr(other_accounts)` is a Python list in bean-query, whose
-            // column computes a sorted list though it types it `set`; the
-            // value here is a set like `tags`, so only the expression tells
-            // them apart (#3583).
-            "REPR" if Self::repr_reads_list(func) => {
-                let value = self.evaluate_expr(&func.args[0], ctx)?;
-                Ok(Self::value_to_repr_list(&value))
-            }
             // `WEIGHT(position)` needs the POSTING, not the evaluated argument,
             // for the same reason the META family does: the value registry has
             // already lost what the answer depends on.
@@ -2213,7 +2205,9 @@ impl<'a> Executor<'a> {
                 match &args[0] {
                     // Count Unicode characters, not UTF-8 bytes (matches beanquery).
                     Value::String(s) => Ok(Value::Integer(s.chars().count() as i64)),
-                    Value::StringSet(s) => Ok(Value::Integer(s.len() as i64)),
+                    Value::StringSet(s) | Value::StringList(s) => {
+                        Ok(Value::Integer(s.len() as i64))
+                    }
                     Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
                         "LENGTH expects a string or set".to_string(),
@@ -3300,7 +3294,9 @@ impl<'a> Executor<'a> {
                 for v in args {
                     match v {
                         Value::String(s) => parts.push(s.clone()),
-                        Value::StringSet(ss) => parts.extend(ss.iter().cloned()),
+                        Value::StringSet(ss) | Value::StringList(ss) => {
+                            parts.extend(ss.iter().cloned());
+                        }
                         Value::Null => {}
                         other => parts.push(Self::value_to_string(other)),
                     }
@@ -3423,7 +3419,7 @@ impl<'a> Executor<'a> {
                 // Borrowed scan: only the matching element is cloned, so a hit
                 // on the first tag does not copy the whole set.
                 let candidates: &[String] = match haystack {
-                    Value::StringSet(items) => items,
+                    Value::StringSet(items) | Value::StringList(items) => items,
                     Value::String(single) => std::slice::from_ref(single),
                     Value::Null => return Ok(Value::Null),
                     _ => {

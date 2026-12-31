@@ -76,7 +76,7 @@ Each row in a default `SELECT` is one posting from one transaction. The columns 
 | Column | Type | Description |
 |--------|------|-------------|
 | `account` | String | This posting's account |
-| `other_accounts` | StringSet | The accounts of every *other* posting in the transaction, sorted, each once |
+| `other_accounts` | StringSet | The accounts of every *other* posting in the transaction, sorted, each once. A list, as in bean-query: `str()` and `repr()` give `['Income:Bonus', 'Income:Job']`, and `ORDER BY` compares two lists element by element |
 | `position` | Position? | Units + cost (when present) |
 | `units` | Amount? | Just the units (number + currency) |
 | `number` | Number? | The numeric part of `units` |
@@ -551,12 +551,13 @@ bean-query's, to the digit.
 prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,
 `(10 USD, 3 EUR)`, and `()` for an empty one. A set, metadata or an `entry`
 reads as its cell does (`t1, t2`, `{key: value}`), where bean-query prints the
-Python repr (`frozenset({'t1'})`).
+Python repr (`frozenset({'t1'})`). `other_accounts` is a list, as in
+bean-query, and reads as it does there: `['Income:Bonus', 'Income:Job']`.
 
 `repr(x)` is Python's `repr()` of the value, as in bean-query:
 `Decimal('10')`, `'Assets:Cash'`, `datetime.date(2024, 1, 2)`, `1`, `True`,
 `frozenset({'t1'})`, `['Income:Bonus', 'Income:Job']` for `other_accounts`
-(a list there) and `relativedelta(months=+1)` for an interval; an amount, a position or an
+(a list, there and here, through an alias or a subquery too) and `relativedelta(months=+1)` for an interval; an amount, a position or an
 inventory reads as `str()` gives it (`10 USD`), as beancount's classes print.
 `NULL` stays `NULL`. Two differences: a set lists its elements sorted, where
 Python's order changes from run to run, and a metadata map or an `entry`

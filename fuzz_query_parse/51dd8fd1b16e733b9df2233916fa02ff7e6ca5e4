@@ -1,0 +1,1 @@
+SELECT deI() OVER (ORDER BY e),AX(pa) OVER (ORDER BY dt)nbe@

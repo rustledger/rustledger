@@ -1,0 +1,1 @@
+SELECT cn OVER (PARTITION BY t,t,	*,cct,	*,citIt,	*					,cco,E,	*	,ct I	,e)

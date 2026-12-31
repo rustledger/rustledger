@@ -1,0 +1,1 @@
+{"type":"transaction","":"20241","postings":[{"account":"As:Br","price":{"number":"3","currennumber":"V","currency":"A"}},{"account":"As","pricecount":"As:Br","price":{"number":"3","currency":"A"}},{"account":"Ar","price":{"number":"V","currency":"A"}},{"account":"As","price":{"number":"40","currency":"US"}}]}

@@ -1,0 +1,1 @@
+SELECT 2 NOT IN t AND 'A' NOT IN n AND '' NOT IN ts

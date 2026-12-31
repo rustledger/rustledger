@@ -1,1 +1,0 @@
-SELECT 2 NOT IN at AND 'A' NOT IN n AND '' NOT IN ts

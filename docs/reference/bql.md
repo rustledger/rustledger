@@ -432,7 +432,7 @@ bean-query heads it, Python's `str()` of the value: `10 HOOL {10 USD, 2024-01-02
 | Function | Description |
 |----------|-------------|
 | `sum(position)` | Sum positions |
-| `count(*)` | Count rows |
+| `count(*)` | Count rows; `count()` too, a rustledger spelling bean-query refuses |
 | `first(x)` | First value |
 | `last(x)` | Last value |
 | `min(x)` | Minimum value: the first value `ORDER BY x` would give (NULLs skipped) |
@@ -527,6 +527,25 @@ skips the `NULL` ones; and, deliberately unlike bean-query, `convert` refuses a
 date (it usually means an aggregate found no rows), and a `NULL` date in
 `convert` or `getprice` means the latest price.
 
+A call whose arguments' types match none of the function's signatures is
+refused before any row is read, as bean-query refuses it, naming the types:
+`number(1)` is `no function matches "number(int)" name and argument types`,
+even with `WHERE FALSE`. So are `date(2024, 1.5, 1)`, `maxwidth(payee, 6.5)`,
+`splitcomp(account, ':', 1.5)` and `grepn(regex, str, 1.5)` (a decimal where
+an integer is taken), `getprice('HOOL', 'USD', '2024-01-01')` (a date given
+as a string), `findfirst(regex, narration)` (a string, where it searches a
+set: use `narration ~ regex`), `value()` and `only()` of an amount or
+`only()` of a position, and `avg(TRUE)`. rustledger takes a few types
+bean-query does not ([compatibility](compatibility.md) Q-38 to Q-43):
+`currency()` and `number()` of a position or an inventory, `getitem()` and
+`get()` of an inventory by currency, `joinstr()` of one value of any type or
+of several, an integer in `safediv()`, `possign()` and `date_bin()`, and
+`count()`. A `NULL` argument or a metadata value (`meta('k')`) is read by
+its value on each row, where bean-query refuses `length(nonetype)` and
+`sum(object)`: `length(NULL)` is `NULL`, `sum(entry_meta('n'))` sums the
+numbers, and a metadata value of a type the function does not take is
+refused when its row is read, in the same words.
+
 `convert`, `value` and `getprice` read only the ledger's `price` directives,
 like bean-query's: a posting's `@` or `@@` price, or its cost, is not a price
 until `plugin "beancount.plugins.implicit_prices"` turns it into one. Without
@@ -586,7 +605,7 @@ reads as `str()` gives it, where bean-query dumps the Python object
 | `units(position)` | Get units (number + currency) |
 | `currency(position)` | Get currency; of an inventory, its first held position's, `NULL` when it holds nothing |
 | `commodity(amount)` | Get the currency of an **amount** |
-| `number(amount)` | Extract number from amount; of an inventory, the total when it holds one currency, `NULL` when it holds several or nothing |
+| `number(amount)` | Extract number from amount; of a position, its units' number; of an inventory, the total when it holds one currency, `NULL` when it holds several or nothing |
 | `neg(x)` | Negate a number, amount, position or inventory; a position keeps its cost |
 | `abs(x)` | Absolute value of a number, position or inventory; a position keeps its cost |
 | `possign(x, account)` | Flip the sign for a credit-normal account (Income, Liabilities, Equity, including `name_*` renames), unchanged otherwise; takes a number, amount, position or inventory |
@@ -684,7 +703,10 @@ actually set on the transaction.
 and is `NULL` when the key is absent. With a third argument,
 `getitem(map, key, default)` returns `default` instead, as bean-query does:
 `getitem(entry.meta, 'concept', narration)`. The default replaces only a
-missing key, not a key written with no value.
+missing key, not a key written with no value. Of an inventory,
+`getitem(balance, 'USD')` is its units in that currency (`10 USD`), where
+bean-query, whose inventory is keyed by currency and cost, gives `NULL`
+(compatibility Q-39). `get()` is another name for `getitem()`.
 
 Commodity metadata is separate, because it lives on a `commodity` directive
 rather than on any transaction or posting:

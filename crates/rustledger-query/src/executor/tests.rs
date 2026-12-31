@@ -4384,15 +4384,18 @@ fn test_prices_meta_lineno_filename_and_source_order() {
     }
 }
 
-/// The calls the static check refuses for their name or their number of
-/// arguments (`refuse_call`, through `signatures::takes_argument_count`)
-/// are refused by the evaluator too, so the check refuses nothing rledger
-/// answers, and in bean-query's words: every argument count of every
-/// function that the count rule says it does not take, and an unknown name,
-/// each on a NULL, an integer, a string and a date.
+/// The calls the static check refuses (`refuse_call`) are refused by the
+/// evaluator too, in bean-query's words, so `FUNCTIONS` and the evaluator
+/// cannot drift apart: a value whose type is known only when its row is read
+/// (a metadata value) is refused as the same call on a typed argument is
+/// before any row is read. Every argument count of every function that
+/// `signatures::takes_argument_count` says it does not take, and an unknown
+/// name, each on a NULL, an integer, a string and a date; and every
+/// combination of argument types, of every count each function takes, that
+/// `signatures::has_signature` says no signature takes (#3606).
 #[test]
 fn test_static_call_refusals_are_refused_by_the_evaluator() {
-    use super::signatures::{FUNCTIONS, takes_argument_count};
+    use super::signatures::{FUNCTIONS, has_signature, takes_argument_count};
     let directives = sample_directives();
     let executor = Executor::new(&directives);
     let samples = [
@@ -4429,4 +4432,91 @@ fn test_static_call_refusals_are_refused_by_the_evaluator() {
     }
     // Not vacuous: most functions take one or two counts of five.
     assert!(refused > 1000, "{refused}");
+
+    // The types: every argument count each function takes, every argument
+    // a sample of each type (strings that name an account, a currency, a
+    // date, an interval and a unit, so a function reading one finds it),
+    // and each combination of types no signature takes refused (#3606).
+    let mut directives = sample_directives();
+    let mut hool_meta = Metadata::default();
+    hool_meta.insert("name".to_string(), MetaValue::String("Hooli".to_string()));
+    directives.push(Directive::Commodity(rustledger_core::Commodity {
+        date: date(2024, 1, 1),
+        currency: "HOOL".into(),
+        meta: hool_meta.clone().into(),
+    }));
+    directives.push(Directive::Price(rustledger_core::Price {
+        date: date(2024, 1, 1),
+        currency: "HOOL".into(),
+        amount: Amount::new(dec!(6), "USD"),
+        meta: Default::default(),
+    }));
+    let executor = Executor::new(&directives);
+    let position = rustledger_core::Position::with_cost(
+        Amount::new(dec!(2), "HOOL"),
+        rustledger_core::Cost::new(dec!(5), "USD"),
+    );
+    let mut inventory = rustledger_core::Inventory::new();
+    inventory.add(position.clone()).expect("add");
+    let interval = executor
+        .evaluate_function_on_values("interval", &[Value::String("1 day".to_string())])
+        .expect("interval('1 day')");
+    let samples: Vec<Value> = vec![
+        Value::Integer(1),
+        Value::Number(dec!(1.5)),
+        Value::Number(dec!(2)),
+        Value::String("Assets:Bank:Checking".to_string()),
+        Value::String("HOOL".to_string()),
+        Value::String("USD".to_string()),
+        Value::String("2024-01-15".to_string()),
+        Value::String("1 day".to_string()),
+        Value::String("month".to_string()),
+        Value::Boolean(true),
+        Value::Date(date(2024, 1, 15)),
+        Value::Amount(Amount::new(dec!(5), "USD")),
+        Value::Position(Box::new(position)),
+        Value::Inventory(std::sync::Arc::new(inventory)),
+        Value::StringSet(vec!["t1".to_string()]),
+        Value::Metadata(Box::new(hool_meta)),
+        interval,
+    ];
+    let names: std::collections::BTreeSet<&str> = FUNCTIONS
+        .iter()
+        .map(|s| s.name)
+        .filter(|name| !Executor::is_aggregate_function(name))
+        .collect();
+    let mut answered = std::collections::BTreeSet::new();
+    let mut refused = 0;
+    for name in names {
+        for count in (1..=3).filter(|count| takes_argument_count(name, *count)) {
+            let mut index = vec![0; count];
+            loop {
+                let args: Vec<Value> = index.iter().map(|i| samples[*i].clone()).collect();
+                let types: Vec<&'static str> = args.iter().map(Value::type_name).collect();
+                if !has_signature(name, &types) {
+                    let expected = format!(
+                        r#"no function matches "{name}({})" name and argument types"#,
+                        types.join(", ")
+                    );
+                    match executor.evaluate_function_on_values(name, &args) {
+                        Err(error) if error.to_string() == expected => refused += 1,
+                        Ok(_) | Err(_) => {
+                            answered.insert(format!("{name}({})", types.join(", ")));
+                        }
+                    }
+                }
+                let Some(slot) = index.iter().rposition(|i| *i + 1 < samples.len()) else {
+                    break;
+                };
+                index[slot] += 1;
+                index[slot + 1..].fill(0);
+            }
+        }
+    }
+    assert_eq!(
+        answered,
+        std::collections::BTreeSet::<String>::new(),
+        "answered, or refused in other words, with no signature"
+    );
+    assert!(refused > 10_000, "{refused}");
 }

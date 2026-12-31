@@ -2170,13 +2170,13 @@ impl<'a> Executor<'a> {
     /// `no function matches "length(int)" name and argument types`
     /// ([`signatures::no_function_matches`]): an unknown name, a wrong
     /// argument count, an argument of a type the function does not take.
-    /// bean-query refuses these before any row is read; the static check
-    /// ([`evaluation::check_static_types`]) does so for an unknown name, a
-    /// wrong argument count and an aggregate, and the rest are refused here,
-    /// naming each argument's type as its value gives it
-    /// ([`Value::type_name`], `nonetype` for NULL), so a metadata value or a
-    /// structured one (`entry`) is named by what it holds, where bean-query
-    /// says `object` or `transaction`. A refusal of a call whose types do
+    /// bean-query refuses these before any row is read, and so does the
+    /// static check ([`evaluation::check_static_types`]) wherever every
+    /// argument's type is known there; a call it cannot type (a metadata
+    /// value, a `NULL`, a created table's column) is refused here, naming
+    /// each argument's type as its value gives it ([`Value::type_name`],
+    /// `nonetype` for NULL), so a metadata value is named by what it holds,
+    /// where bean-query says `object`. A refusal of a call whose types do
     /// match (`interval(1, 'fortnight')`, `date_add(date, 0.5)`), or a type
     /// error on a NULL argument, keeps its own message.
     fn evaluate_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
@@ -2358,9 +2358,11 @@ impl<'a> Executor<'a> {
                 Self::require_args_count(name_upper, args, 1)?;
                 match &args[0] {
                     Value::Amount(a) => Ok(Value::Number(a.number)),
+                    // A position and an inventory are rledger's own
+                    // (compatibility.md Q-38). A bare number is refused, as
+                    // bean-query refuses `number(int)` and `number(decimal)`:
+                    // it was its own number, which hid a type mistake (#3606).
                     Value::Position(p) => Ok(Value::Number(p.units.number)),
-                    Value::Number(n) => Ok(Value::Number(*n)),
-                    Value::Integer(i) => Ok(Value::Number(Decimal::from(*i))),
                     Value::Inventory(inv) => {
                         // For inventory, only return a number if all positions share the same
                         // currency. Summing across different currencies is not meaningful.
@@ -2521,6 +2523,15 @@ impl<'a> Executor<'a> {
                 } else {
                     (None, None)
                 };
+                // An amount has no cost to value it at, and bean-query has no
+                // `value(amount, ...)`: refused, where it was the amount
+                // itself, or with a currency converted as `convert(amount,
+                // str)` converts it (#3606).
+                if matches!(args[0], Value::Amount(_)) {
+                    return Err(QueryError::Type(
+                        "VALUE expects a position or inventory".to_string(),
+                    ));
+                }
                 self.convert_to_market_value(&args[0], explicit_currency, at_date)
             }
             // Math functions
@@ -2686,24 +2697,12 @@ impl<'a> Executor<'a> {
                             Ok(Value::Amount(Amount::new(total, &currency)))
                         }
                     }
-                    Value::Position(p) => {
-                        if p.units.currency.as_str() == currency {
-                            Ok(Value::Amount(p.units.clone()))
-                        } else {
-                            Ok(Value::Null)
-                        }
-                    }
-                    Value::Amount(a) => {
-                        if a.currency.as_str() == currency {
-                            Ok(Value::Amount(a.clone()))
-                        } else {
-                            Ok(Value::Null)
-                        }
-                    }
+                    // `only` reads an inventory, as bean-query's does: a
+                    // position or an amount is refused, where it was its own
+                    // units in that currency (#3606).
                     Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
-                        "ONLY: second argument must be an inventory, position, or amount"
-                            .to_string(),
+                        "ONLY: second argument must be an inventory".to_string(),
                     )),
                 }
             }
@@ -2738,10 +2737,18 @@ impl<'a> Executor<'a> {
                 };
                 // No date is bean-query's `date=None`: the pair's latest rate,
                 // even one dated after today (it was today's rate, #3453). A
-                // NULL date means the same, deliberately (see `bql.md`).
+                // NULL date means the same, deliberately (see `bql.md`). Any
+                // other value is refused, as bean-query refuses
+                // `getprice(str, str, str)`: it was dropped, so
+                // `'2023-01-01'` read the latest price (#3606).
                 let date = match args.get(2) {
                     Some(Value::Date(d)) => Some(*d),
-                    _ => None,
+                    None | Some(Value::Null) => None,
+                    Some(_) => {
+                        return Err(QueryError::Type(
+                            "GETPRICE: third argument must be a date".to_string(),
+                        ));
+                    }
                 };
                 let price = match date {
                     Some(d) => self.price_db().get_price(&base, &quote, d),
@@ -3267,12 +3274,10 @@ impl<'a> Executor<'a> {
             }
             "GREPN" => {
                 Self::require_args_count(name_upper, args, 3)?;
+                // An integer only, as bean-query's `grepn(str, str, int)`: a
+                // decimal was truncated to a group number (#3606).
                 let n = match &args[2] {
                     Value::Integer(i) => Some(*i),
-                    Value::Number(n) => {
-                        use rust_decimal::prelude::ToPrimitive;
-                        n.to_i64()
-                    }
                     _ => {
                         return Err(QueryError::Type(
                             "GREPN: third argument must be an integer".to_string(),
@@ -3333,12 +3338,11 @@ impl<'a> Executor<'a> {
             }
             "SPLITCOMP" => {
                 Self::require_args_count(name_upper, args, 3)?;
+                // An integer only, as bean-query's `splitcomp(str, str, int)`:
+                // a decimal was truncated to an index, `1.9` read part 1
+                // (#3606).
                 let n = match &args[2] {
                     Value::Integer(i) => *i,
-                    Value::Number(n) => {
-                        use rust_decimal::prelude::ToPrimitive;
-                        n.to_i64().unwrap_or(0)
-                    }
                     _ => {
                         return Err(QueryError::Type(
                             "SPLITCOMP: third argument must be an integer".to_string(),
@@ -3370,11 +3374,11 @@ impl<'a> Executor<'a> {
             }
             "JOINSTR" => {
                 // Mirror the former lazy `eval_joinstr`: require >=1 argument
-                // (any number of them, which `FUNCTIONS` cannot list, so
-                // `signatures::takes_argument_count` names `joinstr` itself),
-                // SKIP nulls, and stringify every other non-String/Set arg via
-                // `value_to_string`. The parts join with a bare `,`, as
-                // bean-query's `','.join(values)` does (#3598): `a,b`. A set's
+                // (any number of them, `joinstr(any, ...)` in `FUNCTIONS`,
+                // compatibility.md Q-40), SKIP nulls, and stringify every
+                // other non-String/Set arg via `value_to_string`. The parts
+                // join with a bare `,`, as bean-query's `','.join(values)`
+                // does (#3598): `a,b`. A set's
                 // elements are in sorted order, as its cell is, where
                 // bean-query's are in the set's hash order, which changes from
                 // run to run; several arguments are an rledger
@@ -3490,18 +3494,25 @@ impl<'a> Executor<'a> {
                         ))),
                     };
                 };
+                // The key's type is checked before the lookup: a key that is
+                // no string was NULL for a currency with no metadata, and an
+                // error only for one with some (#3606).
+                let key = match args.get(1) {
+                    None => None,
+                    Some(Value::String(key)) => Some(key.as_str()),
+                    Some(Value::Null) => return Ok(Value::Null),
+                    Some(_) => {
+                        return Err(QueryError::Type(format!(
+                            "{name_upper}: key must be a string"
+                        )));
+                    }
+                };
                 let Some(meta) = self.commodity_meta.get(currency.as_str()) else {
                     return Ok(Value::Null);
                 };
-                if args.len() == 1 {
-                    return Ok(Value::Metadata(Box::new(meta.clone())));
-                }
-                match &args[1] {
-                    Value::String(key) => Ok(Self::meta_value_to_value(meta.get(key.as_str()))),
-                    Value::Null => Ok(Value::Null),
-                    _ => Err(QueryError::Type(format!(
-                        "{name_upper}: key must be a string"
-                    ))),
+                match key {
+                    None => Ok(Value::Metadata(Box::new(meta.clone()))),
+                    Some(key) => Ok(Self::meta_value_to_value(meta.get(key))),
                 }
             }
             // First element of a string set, in sorted order, that a regex
@@ -3519,8 +3530,10 @@ impl<'a> Executor<'a> {
                 // Borrowed scan: only the matching element is cloned, so a hit
                 // on the first tag does not copy the whole set.
                 let candidates: &[String] = match haystack {
+                    // A set only, as bean-query's `findfirst(str, set)`: a
+                    // string was searched as a set of one, which `narration ~
+                    // 'Sal'` already does (#3606).
                     Value::StringSet(items) | Value::StringList(items) => items,
-                    Value::String(single) => std::slice::from_ref(single),
                     Value::Null => return Ok(Value::Null),
                     _ => {
                         return Err(QueryError::Type(

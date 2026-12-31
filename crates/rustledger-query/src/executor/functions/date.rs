@@ -173,16 +173,12 @@ impl Executor<'_> {
                 }
             }
             3 => {
-                // DATE(year, month, day)
+                // DATE(year, month, day), integers only, as bean-query's
+                // `date(int, int, int)`: a decimal was truncated, so
+                // `date(2024, 1.9, 2.9)` was 2024-01-02 (#3606).
                 let year = match args[0].clone() {
                     Value::Integer(i) => i32::try_from(i)
                         .map_err(|_| QueryError::Type("DATE: year out of range".to_string()))?,
-                    Value::Number(n) => {
-                        use rust_decimal::prelude::ToPrimitive;
-                        n.to_i32().ok_or_else(|| {
-                            QueryError::Type("DATE: year must be an integer".to_string())
-                        })?
-                    }
                     _ => {
                         return Err(QueryError::Type(
                             "DATE: year must be an integer".to_string(),
@@ -193,12 +189,6 @@ impl Executor<'_> {
                     Value::Integer(i) => u32::try_from(i).map_err(|_| {
                         QueryError::Type("DATE: month must be a non-negative integer".to_string())
                     })?,
-                    Value::Number(n) => {
-                        use rust_decimal::prelude::ToPrimitive;
-                        n.to_u32().ok_or_else(|| {
-                            QueryError::Type("DATE: month must be an integer".to_string())
-                        })?
-                    }
                     _ => {
                         return Err(QueryError::Type(
                             "DATE: month must be an integer".to_string(),
@@ -209,12 +199,6 @@ impl Executor<'_> {
                     Value::Integer(i) => u32::try_from(i).map_err(|_| {
                         QueryError::Type("DATE: day must be a non-negative integer".to_string())
                     })?,
-                    Value::Number(n) => {
-                        use rust_decimal::prelude::ToPrimitive;
-                        n.to_u32().ok_or_else(|| {
-                            QueryError::Type("DATE: day must be an integer".to_string())
-                        })?
-                    }
                     _ => return Err(QueryError::Type("DATE: day must be an integer".to_string())),
                 };
                 rustledger_core::naive_date(year, month, day)

@@ -315,17 +315,7 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
                 .join(", ");
             CellValue::String(repr)
         }
-        Value::Interval(interval) => {
-            let unit_str = match interval.unit {
-                rustledger_query::IntervalUnit::Day => "day",
-                rustledger_query::IntervalUnit::Week => "week",
-                rustledger_query::IntervalUnit::Month => "month",
-                rustledger_query::IntervalUnit::Quarter => "quarter",
-                rustledger_query::IntervalUnit::Year => "year",
-            };
-            let plural = if interval.count.abs() == 1 { "" } else { "s" };
-            CellValue::String(format!("{} {}{}", interval.count, unit_str, plural))
-        }
+        Value::Interval(interval) => CellValue::String(interval.to_string()),
         // A per-type `meta` without its location keys, as the CLI prints it
         // (#3517).
         Value::Object(_) | Value::TableMeta(_) => CellValue::Object(

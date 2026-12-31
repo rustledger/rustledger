@@ -135,6 +135,8 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("int", &["bool"], "int"),
     sig("int", &["int"], "int"),
     sig("interval", &["str"], "relativedelta"),
+    // rledger's own `interval(count, unit)` (compatibility.md Q-33).
+    sig("interval", &["int", "str"], "relativedelta"),
     sig("joinstr", &["set"], "str"),
     first_arg("last", &["any"]),
     sig("leaf", &["str"], "str"),

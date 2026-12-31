@@ -215,10 +215,8 @@ fn test_repr_matches_bean_query() {
     );
     assert_eq!(
         first(
-            // bean-query writes these `interval('1 day')`, which rledger's
-            // `interval` does not read (it takes a count and a unit).
-            "SELECT repr(interval(1, 'day')), repr(interval(14, 'month')), \
-             repr(interval(-14, 'month')), repr(interval(0, 'day')), repr(interval(2, 'year'))"
+            "SELECT repr(interval('1 day')), repr(interval('14 months')), \
+             repr(interval('-14 months')), repr(interval('0 days')), repr(interval('2 years'))"
         ),
         "relativedelta(days=+1)|relativedelta(years=+1, months=+2)|\
          relativedelta(years=-1, months=-2)|relativedelta()|relativedelta(years=+2)"

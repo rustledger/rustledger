@@ -77,17 +77,42 @@ impl Interval {
     }
 
     /// Add this interval to a date.
+    ///
+    /// `None` where the result is no date (past year 9999, or a count too
+    /// large for a span at all: `jiff::ToSpan` would panic on that, so the
+    /// span is built fallibly).
     pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
-        use jiff::ToSpan;
-
+        let span = jiff::Span::new();
         let span = match self.unit {
-            IntervalUnit::Day => self.count.days(),
-            IntervalUnit::Week => self.count.weeks(),
-            IntervalUnit::Month => self.count.months(),
-            IntervalUnit::Quarter => (self.count * 3).months(),
-            IntervalUnit::Year => self.count.years(),
-        };
+            IntervalUnit::Day => span.try_days(self.count),
+            IntervalUnit::Week => span.try_weeks(self.count),
+            IntervalUnit::Month => span.try_months(self.count),
+            IntervalUnit::Quarter => span.try_months(self.count.checked_mul(3)?),
+            IntervalUnit::Year => span.try_years(self.count),
+        }
+        .ok()?;
         date.checked_add(span).ok()
+    }
+}
+
+/// An interval's cell text, the one every text surface prints (the CLI's
+/// text and CSV cells, WASM, `str()`): `1 day`, `-2 months`, `3 quarters`.
+///
+/// Not bean-query's: its cells print the Python `repr()` of the
+/// `relativedelta` (`relativedelta(days=+1)`), which names a Python type
+/// rather than a ledger value; `repr()` gives that form here
+/// (compatibility.md Q-34).
+impl std::fmt::Display for Interval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let unit = match self.unit {
+            IntervalUnit::Day => "day",
+            IntervalUnit::Week => "week",
+            IntervalUnit::Month => "month",
+            IntervalUnit::Quarter => "quarter",
+            IntervalUnit::Year => "year",
+        };
+        let plural = if self.count.abs() == 1 { "" } else { "s" };
+        write!(f, "{} {unit}{plural}", self.count)
     }
 }
 

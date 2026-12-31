@@ -29,11 +29,13 @@ import argparse
 import csv
 import io
 import json
+import locale
 import multiprocessing
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -1530,11 +1532,21 @@ def run_query(
         return ToolOutput(stdout="", failed=True, reason=f"timeout (>{timeout}s)")
     except Exception as e:  # pragma: no cover — narrow safety net
         return ToolOutput(stdout="", failed=True, reason=f"exception: {e}")
-    if proc.returncode != 0:
-        first_err = (proc.stderr or "").strip().splitlines()
+    return classify_output(proc.stdout, proc.stderr, proc.returncode)
+
+
+def classify_output(stdout: str, stderr: str, returncode: int) -> ToolOutput:
+    """Judge one finished invocation: its exit status, then its stderr.
+
+    Shared by `run_query` (one process per query) and `run_oracle_batch`
+    (bean-query's queries for one ledger in one process), so the two oracle
+    modes cannot classify the same output differently.
+    """
+    if returncode != 0:
+        first_err = (stderr or "").strip().splitlines()
         head = first_err[0] if first_err else "non-zero exit"
         return ToolOutput(
-            stdout=proc.stdout, failed=True, reason=f"rc={proc.returncode}: {head[:120]}"
+            stdout=stdout, failed=True, reason=f"rc={returncode}: {head[:120]}"
         )
     # Exit status alone is NOT enough for bean-query. beancount reports a
     # failed plugin import as a load error on stderr and then exits 0 with a
@@ -1552,12 +1564,78 @@ def run_query(
     #
     # `scripts/verify-first-balance-divergence.py` has guarded this since it
     # was written; the harness that produces the published number did not.
-    for line in (proc.stderr or "").splitlines():
+    for line in (stderr or "").splitlines():
         if _LOAD_ERROR.search(line):
             return ToolOutput(
-                stdout=proc.stdout, failed=True, reason=f"load error: {line.strip()[:120]}"
+                stdout=stdout, failed=True, reason=f"load error: {line.strip()[:120]}"
             )
-    return ToolOutput(stdout=proc.stdout)
+    return ToolOutput(stdout=stdout)
+
+
+ORACLE_BATCH_SCRIPT = Path(__file__).resolve().parent / "compat-bql-oracle.py"
+
+
+def _decode_like_subprocess(data: bytes) -> str:
+    """Decode captured bytes as `subprocess.run(..., text=True)` does."""
+    text = data.decode(locale.getpreferredencoding(False))
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def run_oracle_batch(
+    python: str,
+    file_path: Path,
+    jobs: list[tuple[str, str]],
+    timeout: int = 30,
+) -> list[ToolOutput]:
+    """Run bean-query's side of many (query, format) jobs on ONE ledger.
+
+    `scripts/compat-bql-oracle.py` loads the ledger once and runs each query
+    in a forked child of the loaded process, reproducing for each the stdout,
+    stderr and exit status of `bean-query [-f csv] FILE QUERY`; see its
+    docstring. Each result is judged by `classify_output`, as `run_query`'s
+    are, and a query over its time budget reports the same timeout.
+    """
+    with tempfile.TemporaryDirectory(prefix="bql-oracle-") as tmp:
+        jobs_path = Path(tmp) / "jobs.json"
+        jobs_path.write_text(json.dumps([{"query": q, "format": f} for q, f in jobs]))
+        outdir = Path(tmp) / "out"
+        outdir.mkdir()
+        # The batch enforces each query's own budget; this outer bound only
+        # catches a batch that stopped making progress altogether.
+        try:
+            proc = subprocess.run(
+                [python, str(ORACLE_BATCH_SCRIPT), str(file_path), str(jobs_path),
+                 str(outdir), str(timeout)],
+                capture_output=True,
+                text=True,
+                timeout=timeout * (len(jobs) + 1),
+            )
+        except subprocess.TimeoutExpired:
+            return [
+                ToolOutput(stdout="", failed=True, reason=f"timeout (>{timeout}s)")
+                for _ in jobs
+            ]
+        results_path = outdir / "results.json"
+        if proc.returncode != 0 or not results_path.exists():
+            first_err = (proc.stderr or "").strip().splitlines()
+            head = first_err[0] if first_err else "no results"
+            reason = f"oracle batch failed (rc={proc.returncode}): {head[:120]}"
+            return [ToolOutput(stdout="", failed=True, reason=reason) for _ in jobs]
+        outputs = []
+        for i, res in enumerate(json.loads(results_path.read_text())):
+            if res["timeout"]:
+                outputs.append(
+                    ToolOutput(stdout="", failed=True, reason=f"timeout (>{timeout}s)")
+                )
+                continue
+            try:
+                stdout = _decode_like_subprocess((outdir / f"{i}.out").read_bytes())
+                stderr = _decode_like_subprocess((outdir / f"{i}.err").read_bytes())
+            except Exception as e:  # pragma: no cover — mirrors run_query's net
+                outputs.append(ToolOutput(stdout="", failed=True, reason=f"exception: {e}"))
+                continue
+            outputs.append(classify_output(stdout, stderr, res["rc"]))
+        return outputs
 
 
 def diff_rows(py: list[str], rs: list[str], max_samples: int = 3) -> list[dict]:
@@ -1606,8 +1684,22 @@ def test_one(
     bean_query_csv_bin: list[str] | None = None,
     rledger_csv_bin: list[str] | None = None,
     compare_headers: bool = True,
+    py_outputs: dict[str, ToolOutput] | None = None,
 ) -> QueryRun:
-    py_out = run_query(bean_query_bin, file_path, query.query)
+    """Compare one query on one file.
+
+    bean-query's side comes from `py_outputs` (`"text"` / `"csv"` ->
+    output, precomputed by `run_oracle_batch`) when given, and otherwise
+    from one `bean-query` process per pass.
+    """
+
+    def py_run(fmt: str) -> ToolOutput:
+        if py_outputs is not None:
+            return py_outputs[fmt]
+        bin_path = bean_query_bin if fmt == "text" else bean_query_csv_bin
+        return run_query(bin_path, file_path, query.query)
+
+    py_out = py_run("text")
     rs_out = run_query(rledger_bin, file_path, query.query)
     py = extract_data(py_out.stdout, query.preserve_order)
     rs = extract_data(rs_out.stdout, query.preserve_order)
@@ -1623,7 +1715,7 @@ def test_one(
     py_header = rs_header = None
     tools_ran = not py_out.failed and not rs_out.failed
     if tools_ran and compare_headers and bean_query_csv_bin and rledger_csv_bin:
-        py_csv = run_query(bean_query_csv_bin, file_path, query.query)
+        py_csv = py_run("csv")
         rs_csv = run_query(rledger_csv_bin, file_path, query.query)
         if not py_csv.failed and not rs_csv.failed:
             py_header = extract_header(py_csv.stdout)
@@ -1754,7 +1846,36 @@ def main() -> int:
         default=str(REPO_ROOT / "target" / "release" / "rledger"),
         help="Path to the rledger binary",
     )
-    ap.add_argument("--bean-query", default="bean-query", help="bean-query command")
+    ap.add_argument(
+        "--bean-query",
+        default="bean-query",
+        help="bean-query command (used by --oracle-mode per-query)",
+    )
+    # How bean-query's side runs. `per-query` starts `bean-query FILE QUERY`
+    # once per pass, so every pair pays the interpreter start, the imports and
+    # the ledger load: ~0.3 s of CPU against milliseconds for the query, which
+    # is what took the nightly's BQL step from ~12 to 25-36 minutes as the
+    # corpus grew from 19 to 51 queries. `batched` (the default) runs all of a
+    # ledger's queries in one `scripts/compat-bql-oracle.py` process that loads
+    # it once and forks a child per query, reproducing each CLI invocation's
+    # stdout, stderr and exit status. The two must give byte-identical
+    # results; `per-query` stays as the reference to check that against after
+    # a beanquery bump (the batch refuses to run against a `main` it does not
+    # mirror).
+    ap.add_argument(
+        "--oracle-mode",
+        choices=["batched", "per-query"],
+        default="batched",
+        help="Run bean-query once per ledger (batched, default) or per query",
+    )
+    ap.add_argument(
+        "--oracle-python",
+        default=sys.executable,
+        help=(
+            "Python with beancount and beanquery installed, for --oracle-mode "
+            "batched (default: the interpreter running this script)"
+        ),
+    )
     ap.add_argument(
         "--output",
         type=Path,
@@ -1923,30 +2044,78 @@ def main() -> int:
             f"{unresolved[:5]}{'...' if len(unresolved) > 5 else ''}"
         )
 
+    if args.oracle_mode == "batched":
+        # Fail here, not as ~35,000 "tool failed" pairs, when the interpreter
+        # cannot run the batch.
+        probe = subprocess.run(
+            [args.oracle_python, "-c", "import beanquery.shell"],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode != 0:
+            sys.exit(
+                f"--oracle-python {args.oracle_python} cannot import beanquery "
+                f"({(probe.stderr or '').strip().splitlines()[-1:]}); install "
+                "beancount and beanquery into it, or pass --oracle-mode per-query"
+            )
+
     workers = min(multiprocessing.cpu_count(), 8)
     print(f"Running {len(cases)} pairs across {workers} workers...")
 
-    results: list[QueryRun] = []
+    def test_file(indexed: list[tuple[int, tuple]]) -> list[tuple[int, QueryRun]]:
+        """Every case of one file, bean-query's side from one batch."""
+        path = indexed[0][1][0]
+        jobs = [(q.query, "text") for _, (_, _, q, _) in indexed]
+        jobs += [(q.query, "csv") for _, (_, _, q, ch) in indexed if ch]
+        outs = iter(run_oracle_batch(args.oracle_python, path, jobs))
+        text_outs = [next(outs) for _ in indexed]
+        out = []
+        for (idx, (p, fn, q, ch)), text_out in zip(indexed, text_outs):
+            py_outputs = {"text": text_out}
+            if ch:
+                py_outputs["csv"] = next(outs)
+            out.append((idx, test_one(
+                p, fn, q, bean_query_bin, rledger_bin, bean_query_csv_bin,
+                rledger_csv_bin, ch, py_outputs=py_outputs,
+            )))
+        return out
+
+    slots: list[QueryRun | None] = [None] * len(cases)
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = [
-            ex.submit(
-                test_one,
-                p,
-                fn,
-                q,
-                bean_query_bin,
-                rledger_bin,
-                bean_query_csv_bin,
-                rledger_csv_bin,
-                ch,
+        if args.oracle_mode == "batched":
+            by_file: dict[str, list[tuple[int, tuple]]] = {}
+            for idx, case in enumerate(cases):
+                by_file.setdefault(case[1], []).append((idx, case))
+            # Largest ledgers first, so the slowest batch does not start last.
+            groups = sorted(
+                by_file.values(), key=lambda g: g[0][1][0].stat().st_size, reverse=True
             )
-            for (p, fn, q, ch) in cases
-        ]
+            futures = [ex.submit(test_file, g) for g in groups]
+        else:
+            futures = [
+                ex.submit(
+                    lambda idx, *a: [(idx, test_one(*a))],
+                    idx,
+                    p,
+                    fn,
+                    q,
+                    bean_query_bin,
+                    rledger_bin,
+                    bean_query_csv_bin,
+                    rledger_csv_bin,
+                    ch,
+                )
+                for idx, (p, fn, q, ch) in enumerate(cases)
+            ]
         for fut in as_completed(futures):
             try:
-                results.append(fut.result())
+                for idx, run in fut.result():
+                    slots[idx] = run
             except Exception as e:
                 print(f"error in worker: {e}", file=sys.stderr)
+    # In case order (file, then corpus query), so two runs over the same
+    # corpus write the same file whatever order the workers finished in.
+    results: list[QueryRun] = [r for r in slots if r is not None]
 
     # Tally. `total` counts file×query *runs*, not distinct corpus
     # queries; we expose both to make the CI summary unambiguous.

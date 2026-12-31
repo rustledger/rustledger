@@ -520,6 +520,7 @@ fn function_completions() -> Vec<Completion> {
         function("WEEKDAY(", "Day-of-week name (Mon..Sun)"),
         function("YMONTH(", "Year-month format"),
         function("TODAY()", "Current date"),
+        function("INTERVAL(", "Interval ('1 day', '-1 year')"),
         // String functions
         function("LENGTH(", "String length"),
         function("UPPER(", "Uppercase"),

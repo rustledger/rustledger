@@ -8690,7 +8690,7 @@ fn test_postings_table_other_accounts_column() {
     );
     assert_eq!(
         result.rows[0][1],
-        Value::StringSet(vec!["Assets:Bank".to_string()])
+        Value::StringList(vec!["Assets:Bank".to_string()])
     );
 }
 
@@ -8776,7 +8776,15 @@ fn test_accounts_and_other_accounts_with_repeated_account() {
         for (row, (account, accounts, others)) in result.rows.iter().zip(expected) {
             assert_eq!(row[0], Value::String(account.to_string()), "FROM `{from}`");
             assert_eq!(row[1], accounts, "accounts on {account}, FROM `{from}`");
-            assert_eq!(row[2], others, "other_accounts on {account}, FROM `{from}`");
+            // The same names, as the sorted list bean-query's column is (#3592).
+            let Value::StringSet(others) = others else {
+                unreachable!("built by `set`")
+            };
+            assert_eq!(
+                row[2],
+                Value::StringList(others),
+                "other_accounts on {account}, FROM `{from}`"
+            );
         }
     }
 }

@@ -650,7 +650,9 @@ fn query_value(v: &Value) -> wit::QueryValue {
                 .map(|p| position(&p.to_position()))
                 .collect(),
         ),
-        Value::StringSet(set) => Q::StringSet(set.clone()),
+        // `other_accounts`, a list in bean-query, goes out as the set its
+        // registry types it (#3592), as it always has.
+        Value::StringSet(set) | Value::StringList(set) => Q::StringSet(set.clone()),
         Value::Metadata(m) => Q::Metadata(
             // `Display`, matching the canonical CLI, not `Debug` (which leaked
             // the Rust wrapper, e.g. `String("foo")`).
@@ -700,7 +702,7 @@ fn value_to_json(value: &Value) -> Json {
                 .collect();
             serde_json::json!({ "positions": positions })
         }
-        Value::StringSet(set) => serde_json::json!(set),
+        Value::StringSet(set) | Value::StringList(set) => serde_json::json!(set),
         Value::Object(_) | Value::TableMeta(_) => Json::Object(
             value
                 .rendered_object()
@@ -769,7 +771,7 @@ const fn value_datatype(value: &Value) -> &'static str {
         Value::Amount(_) => "Amount",
         Value::Position(_) => "Position",
         Value::Inventory(_) => "Inventory",
-        Value::StringSet(_) | Value::Set(_) => "set",
+        Value::StringSet(_) | Value::StringList(_) | Value::Set(_) => "set",
         Value::Object(_) | Value::TableMeta(_) => "object",
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",

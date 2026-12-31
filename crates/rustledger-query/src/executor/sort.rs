@@ -638,7 +638,7 @@ impl Executor<'_> {
             Value::Amount(a) => format!("{} {}", a.number, a.currency),
             Value::Position(p) => p.to_string(),
             Value::Inventory(inv) => inv.to_string(),
-            Value::StringSet(ss) => ss.join(", "),
+            Value::StringSet(ss) | Value::StringList(ss) => ss.join(", "),
             Value::Set(values) => {
                 // Format set elements as comma-separated values
                 let strs: Vec<String> = values.iter().map(Self::value_to_string).collect();

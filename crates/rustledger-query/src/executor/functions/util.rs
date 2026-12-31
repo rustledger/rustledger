@@ -241,6 +241,11 @@ impl Executor<'_> {
             Value::Inventory(inv) => Ok(Value::String(python_inventory_str(Self::held_positions(
                 inv,
             )))),
+            // `other_accounts`, a Python list in bean-query (#3592): its
+            // `str()` is its repr, `['Income:Bonus', 'Income:Job']`, as
+            // there. No Python type is named and the order is sorted, so
+            // nothing argues for the cell form here.
+            Value::StringList(items) => Ok(Value::String(python_str_list(items))),
             // Deliberately NOT Python's repr for the rest: bean-query writes
             // `frozenset({'t1'})`, a metadata `dict` or a `Transaction(...)`
             // dump, which name Python types rather than ledger values. They
@@ -256,39 +261,6 @@ impl Executor<'_> {
         }
     }
 
-    /// Whether `func` is `repr(other_accounts)`, which bean-query renders as
-    /// a Python list: its `other_accounts` column returns a sorted list
-    /// (`sources/beancount.py`), though it types it `set`, so the repr is
-    /// `['Income:Bonus', 'Income:Job']` where `repr(tags)` is a `frozenset`.
-    /// rledger holds both as one set value, so the column the argument names
-    /// is what tells them apart. Through parentheses too; an alias of the
-    /// column in a subquery is not followed.
-    pub(crate) fn repr_reads_list(func: &FunctionCall) -> bool {
-        let mut arg = match func.args.as_slice() {
-            [arg] => arg,
-            _ => return false,
-        };
-        while let crate::ast::Expr::Paren(inner) = arg {
-            arg = inner;
-        }
-        matches!(arg, crate::ast::Expr::Column(name) if name.eq_ignore_ascii_case("other_accounts"))
-    }
-
-    /// `repr()` of a value bean-query holds as a sorted Python list (see
-    /// [`Self::repr_reads_list`]): `['Income:Bonus', 'Income:Job']`, `[]`.
-    /// Any other value as [`Self::value_to_repr`] gives it.
-    pub(crate) fn value_to_repr_list(val: &Value) -> Value {
-        match val {
-            Value::StringSet(items) => {
-                let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
-                items.sort_unstable();
-                let items: Vec<String> = items.into_iter().map(python_str_repr).collect();
-                Value::String(format!("[{}]", items.join(", ")))
-            }
-            other => Self::value_to_repr(other),
-        }
-    }
-
     /// BQL's `repr(x)`: Python's `repr()` of the value, as bean-query 0.2.0
     /// gives it (#3583). NULL for NULL, as there.
     ///
@@ -297,8 +269,10 @@ impl Executor<'_> {
     /// position and an inventory are what `str()` gives, as beancount's
     /// classes repr as they print (`10 USD`, `(10 USD)`).
     ///
-    /// `repr(other_accounts)` is a list, as there: see
-    /// [`Self::repr_reads_list`].
+    /// `other_accounts` is a list, `['Income:Bonus', 'Income:Job']`, as
+    /// there: bean-query's column returns a sorted list though it types it
+    /// `set`, and rledger's value is one too ([`Value::StringList`], #3592),
+    /// through an alias or a subquery as well.
     ///
     /// A whole-number metadata value (`n: 12`) is `12`: rledger's parser
     /// reads it as an integer, where beancount 3 reads `Decimal('12')`
@@ -323,6 +297,7 @@ impl Executor<'_> {
                 items.sort_unstable();
                 python_frozenset(items.into_iter().map(python_str_repr))
             }
+            Value::StringList(items) => python_str_list(items),
             // A literal list, `('a', 'b')`, which only `IN` takes here, is a
             // Python list in bean-query, in the order written.
             Value::Set(items) => {
@@ -486,6 +461,13 @@ const fn python_printable(c: char) -> bool {
                 | '\u{2060}'..='\u{2064}'
                 | '\u{feff}'
         ))
+}
+
+/// Python's `repr()` (and `str()`) of a list of strings, in the order
+/// given: `['Income:Bonus', 'Income:Job']`, `[]`.
+fn python_str_list(items: &[String]) -> String {
+    let items: Vec<String> = items.iter().map(|s| python_str_repr(s)).collect();
+    format!("[{}]", items.join(", "))
 }
 
 /// Python's `repr()` of a `frozenset` whose elements' reprs are `items`.

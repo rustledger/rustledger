@@ -256,13 +256,16 @@ fn test_repr_of_sets_maps_and_entries_deviates_deliberately() {
     }
 }
 
-/// `repr(other_accounts)` is bean-query's: its column is a sorted Python
-/// list (though typed `set`), so the repr is a list, where `repr(tags)` is a
-/// `frozenset`. bean-query 0.2.0's output on this ledger, the postings
-/// written Job before Bonus, directly, in parentheses, through a subquery
-/// and as a GROUP BY key.
+/// `other_accounts` is bean-query's sorted Python list (though its registry
+/// types it `set`), and the value carries that, not the column name
+/// (#3583, #3592): `repr()` and `str()` give the list, through parentheses,
+/// an alias, a subquery of either table, DISTINCT and a GROUP BY key; ORDER
+/// BY compares the lists as Python does; `IN`, `length`, `findfirst` and a
+/// truth test read it as before. Every expected value is bean-query 0.2.0's
+/// output on this ledger, whose postings are written Job before Bonus, so
+/// the sorting shows.
 #[test]
-fn test_repr_of_other_accounts_is_the_bean_query_list() {
+fn test_other_accounts_is_the_bean_query_list() {
     const OTHERS: &str = r#"
 2024-01-01 open Assets:Cash
 2024-01-01 open Income:Job
@@ -295,6 +298,14 @@ fn test_repr_of_other_accounts_is_the_bean_query_list() {
         "SELECT repr(other_accounts)",
         "SELECT repr((other_accounts))",
         "SELECT repr(other_accounts) FROM (SELECT other_accounts)",
+        "SELECT repr(oa) FROM (SELECT other_accounts AS oa)",
+        "SELECT repr(oa) FROM (SELECT other_accounts AS oa FROM #postings)",
+        "SELECT repr(oa) FROM (SELECT other_accounts AS oa) WHERE oa",
+        "SELECT repr(other_accounts) FROM #postings",
+        "SELECT DISTINCT repr(other_accounts)",
+        "SELECT str(other_accounts)",
+        "SELECT str(oa) FROM (SELECT other_accounts AS oa)",
+        "SELECT DISTINCT str(oa) FROM (SELECT other_accounts AS oa)",
     ] {
         assert_eq!(rows(query), expected, "{query}");
     }
@@ -306,4 +317,36 @@ fn test_repr_of_other_accounts_is_the_bean_query_list() {
             "Income:Bonus|['Assets:Cash', 'Income:Job']|int 1",
         ]
     );
+    // Lists order element by element: `['Assets:Cash', 'Income:Bonus']`
+    // (Job's) first, `['Income:Bonus', 'Income:Job']` (Cash's) last.
+    for query in [
+        "SELECT account ORDER BY other_accounts",
+        "SELECT account FROM (SELECT account, other_accounts AS oa) ORDER BY oa",
+    ] {
+        assert_eq!(
+            rows(query),
+            ["Income:Job", "Income:Bonus", "Assets:Cash"],
+            "{query}"
+        );
+    }
+    assert_eq!(
+        rows("SELECT account ORDER BY other_accounts DESC"),
+        ["Assets:Cash", "Income:Bonus", "Income:Job"]
+    );
+    for query in [
+        "SELECT account WHERE 'Income:Job' IN other_accounts",
+        "SELECT account FROM (SELECT account, other_accounts AS oa) WHERE 'Income:Job' IN oa",
+    ] {
+        assert_eq!(rows(query), ["Assets:Cash", "Income:Bonus"], "{query}");
+    }
+    assert_eq!(
+        rows("SELECT length(other_accounts), findfirst('Income:.*', other_accounts)"),
+        [
+            "int 2|Income:Bonus",
+            "int 2|Income:Bonus",
+            "int 2|Income:Job"
+        ]
+    );
+    // A set column stays the frozenset it is there.
+    assert_eq!(rows("SELECT repr(tags) LIMIT 1"), ["frozenset()"]);
 }

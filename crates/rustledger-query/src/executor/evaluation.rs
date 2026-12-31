@@ -774,8 +774,10 @@ impl<'q> ColumnTypes<'q> {
         }
     }
 
-    /// The type of column `name` (any case), if known.
-    fn get(&self, name: &str) -> Option<&'static str> {
+    /// The type of column `name` (any case), if known. A subquery's column
+    /// is typed once per check, whatever the number of references to it
+    /// ([`TypeMemo`]).
+    fn get(&self, name: &str, memo: &TypeMemo) -> Option<&'static str> {
         match self {
             Self::Table(columns) => columns
                 .iter()
@@ -791,9 +793,59 @@ impl<'q> ColumnTypes<'q> {
                             (None, Expr::Column(column)) => column.eq_ignore_ascii_case(name),
                             (None, _) => false,
                         })?;
-                static_type(&target.expr, &Self::of(subquery.from.as_ref())?)
+                let columns = Self::of(subquery.from.as_ref())?;
+                static_type(
+                    &target.expr,
+                    &Typing {
+                        columns: &columns,
+                        memo,
+                    },
+                )
             }
         }
+    }
+}
+
+/// The column types of a check ([`check_static_types`]) with the types
+/// already found in it.
+struct Typing<'c, 'q> {
+    /// The row source's column types.
+    columns: &'c ColumnTypes<'q>,
+    /// Each expression's type, once found.
+    memo: &'c TypeMemo,
+}
+
+/// The [`static_type`] and [`comparison_type`] of each expression a check
+/// has typed, by address, so each is found once per check.
+///
+/// Each node's type reads its operands' types, and the check judges every
+/// node (operands first), so without it a chain of N operations typed its
+/// operands N times over (quadratic), and a subquery column referenced N
+/// times typed the subquery's target N times. The expressions are borrowed
+/// for the whole check, so an address names one node throughout.
+#[derive(Default)]
+struct TypeMemo {
+    static_types: std::cell::RefCell<std::collections::HashMap<*const Expr, Option<&'static str>>>,
+    comparison_types:
+        std::cell::RefCell<std::collections::HashMap<*const Expr, Option<&'static str>>>,
+}
+
+impl TypeMemo {
+    /// The type `types` holds for `expr`, found by `find` the first time.
+    fn remember(
+        &self,
+        types: &std::cell::RefCell<std::collections::HashMap<*const Expr, Option<&'static str>>>,
+        expr: &Expr,
+        find: impl FnOnce() -> Option<&'static str>,
+    ) -> Option<&'static str> {
+        let key = std::ptr::from_ref(expr);
+        if let Some(found) = types.borrow().get(&key) {
+            return *found;
+        }
+        // Not borrowed while `find` runs: it types the operands first.
+        let found = find();
+        types.borrow_mut().insert(key, found);
+        found
     }
 }
 
@@ -801,17 +853,24 @@ impl<'q> ColumnTypes<'q> {
 /// column of `columns` (its declared type), an attribute of a structured
 /// type, or a function call whose result type is known
 /// ([`comparison_type`]). `None` for anything else.
-fn static_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
+fn static_type(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> {
+    typing.memo.remember(&typing.memo.static_types, expr, || {
+        static_type_of(expr, typing)
+    })
+}
+
+/// [`static_type`], not remembered.
+fn static_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> {
     match expr {
-        Expr::Column(name) => columns.get(name),
-        Expr::Attribute { operand, name } => struct_attributes(static_type(operand, columns)?)?
+        Expr::Column(name) => typing.columns.get(name, typing.memo),
+        Expr::Attribute { operand, name } => struct_attributes(static_type(operand, typing)?)?
             .iter()
             .find(|(attribute, _)| attribute.eq_ignore_ascii_case(name))
             .map(|(_, ty)| *ty),
-        Expr::Paren(inner) => static_type(inner, columns),
+        Expr::Paren(inner) => static_type(inner, typing),
         // A call's type from the function registry (#3581), so
         // `units(position).nope` is refused as `amount` has no `nope`.
-        Expr::Function(_) => comparison_type(expr, columns),
+        Expr::Function(_) => comparison_type(expr, typing),
         _ => None,
     }
 }
@@ -854,6 +913,11 @@ pub(super) fn check_static_types<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
     columns: &ColumnTypes<'_>,
 ) -> Result<(), QueryError> {
+    let memo = TypeMemo::default();
+    let typing = &Typing {
+        columns,
+        memo: &memo,
+    };
     let mut refused = None;
     let mut note = |expr: &Expr| {
         if refused.is_some() {
@@ -873,7 +937,7 @@ pub(super) fn check_static_types<'e>(
                 name.to_lowercase()
             )));
         } else if let Expr::Attribute { operand, name } = expr
-            && let Some(type_name) = static_type(operand, columns)
+            && let Some(type_name) = static_type(operand, typing)
             && let Some(attributes) = struct_attributes(type_name)
             && !attributes
                 .iter()
@@ -881,11 +945,11 @@ pub(super) fn check_static_types<'e>(
         {
             refused = Some(no_such_attribute(type_name, name));
         } else if let Expr::BinaryOp(op) = expr {
-            refused = refuse_comparison(op, columns).or_else(|| arithmetic_type(op, columns).err());
+            refused = refuse_comparison(op, typing).or_else(|| arithmetic_type(op, typing).err());
         } else if let Expr::UnaryOp(op) = expr {
-            refused = negation_type(op, columns).err();
+            refused = negation_type(op, typing).err();
         } else if let Expr::Between { value, low, high } = expr {
-            refused = refuse_between(value, low, high, columns);
+            refused = refuse_between(value, low, high, typing);
         }
     };
     for expr in exprs {
@@ -923,14 +987,14 @@ const fn arithmetic_name(op: BinaryOperator) -> Option<&'static str> {
 /// numeric values") or, with a NULL, answered NULL.
 fn arithmetic_type(
     op: &crate::ast::BinaryOp,
-    columns: &ColumnTypes<'_>,
+    typing: &Typing<'_, '_>,
 ) -> Result<Option<&'static str>, QueryError> {
     let Some(name) = arithmetic_name(op.op) else {
         return Ok(None);
     };
     let (Some(left), Some(right)) = (
-        comparison_type(&op.left, columns),
-        comparison_type(&op.right, columns),
+        comparison_type(&op.left, typing),
+        comparison_type(&op.right, typing),
     ) else {
         return Ok(None);
     };
@@ -956,12 +1020,12 @@ fn arithmetic_type(
 /// metadata value, which it does not cast (`neg(object)`).
 fn negation_type(
     op: &crate::ast::UnaryOp,
-    columns: &ColumnTypes<'_>,
+    typing: &Typing<'_, '_>,
 ) -> Result<Option<&'static str>, QueryError> {
     if op.op != crate::ast::UnaryOperator::Neg {
         return Ok(None);
     }
-    let Some(operand) = comparison_type(&op.operand, columns) else {
+    let Some(operand) = comparison_type(&op.operand, typing) else {
         return Ok(None);
     };
     super::signatures::unary_operator_type("neg", operand)
@@ -1029,7 +1093,16 @@ pub(super) fn is_untyped(expr: &Expr) -> bool {
 /// would refuse `id = 'x'`, which bean-query runs. Not a double-quoted
 /// string either: it may name a column (`"date"`, #2596), which is only
 /// settled once the row source is.
-fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static str> {
+fn comparison_type(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> {
+    typing
+        .memo
+        .remember(&typing.memo.comparison_types, expr, || {
+            comparison_type_of(expr, typing)
+        })
+}
+
+/// [`comparison_type`], not remembered.
+fn comparison_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> {
     use crate::ast::{QuoteStyle, UnaryOperator};
     if is_untyped(expr) {
         return Some("object");
@@ -1044,13 +1117,13 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
             Literal::Boolean(_) => "bool",
             Literal::Null => "NULL",
         }),
-        Expr::Paren(inner) => comparison_type(inner, columns),
+        Expr::Paren(inner) => comparison_type(inner, typing),
         Expr::UnaryOp(op) => match op.op {
-            UnaryOperator::Neg => negation_type(op, columns).ok().flatten(),
+            UnaryOperator::Neg => negation_type(op, typing).ok().flatten(),
             UnaryOperator::Not | UnaryOperator::IsNull | UnaryOperator::IsNotNull => Some("bool"),
         },
         Expr::BinaryOp(op) if arithmetic_name(op.op).is_some() => {
-            arithmetic_type(op, columns).ok().flatten()
+            arithmetic_type(op, typing).ok().flatten()
         }
         Expr::BinaryOp(op) => matches!(
             op.op,
@@ -1075,13 +1148,13 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
                 .iter()
                 .map(|arg| match arg {
                     Expr::Wildcard => Some("*"),
-                    arg => comparison_type(arg, columns),
+                    arg => comparison_type(arg, typing),
                 })
                 .collect();
             super::signatures::function_type(&call.name, &args)
         }
         Expr::Column(name) if name.eq_ignore_ascii_case("id") => None,
-        _ => static_type(expr, columns),
+        _ => static_type(expr, typing),
     }
 }
 
@@ -1111,10 +1184,10 @@ fn comparison_type(expr: &Expr, columns: &ColumnTypes<'_>) -> Option<&'static st
 /// [`Executor::values_equal`] and [`Executor::compare_values`], which judge
 /// by value. `IN` is not checked at all: bean-query does not check it
 /// either, and `date IN ('2024-03-01', 'x')` is FALSE there.
-fn refuse_comparison(op: &crate::ast::BinaryOp, columns: &ColumnTypes<'_>) -> Option<QueryError> {
+fn refuse_comparison(op: &crate::ast::BinaryOp, typing: &Typing<'_, '_>) -> Option<QueryError> {
     let name = comparison_name(op.op)?;
-    let left = comparison_type(&op.left, columns)?;
-    let right = comparison_type(&op.right, columns)?;
+    let left = comparison_type(&op.left, typing)?;
+    let right = comparison_type(&op.right, typing)?;
     let refuse = |left: &str, right: &str| {
         Some(QueryError::OperatorNotSupported {
             op: name.to_string(),
@@ -1164,12 +1237,12 @@ fn refuse_between(
     value: &Expr,
     low: &Expr,
     high: &Expr,
-    columns: &ColumnTypes<'_>,
+    typing: &Typing<'_, '_>,
 ) -> Option<QueryError> {
     let types = [
-        comparison_type(value, columns)?,
-        comparison_type(low, columns)?,
-        comparison_type(high, columns)?,
+        comparison_type(value, typing)?,
+        comparison_type(low, typing)?,
+        comparison_type(high, typing)?,
     ];
     let typed: Vec<&str> = types.iter().copied().filter(|t| *t != "object").collect();
     // Every comparable type is one a metadata value can be cast to; three

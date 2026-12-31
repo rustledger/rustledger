@@ -31,6 +31,7 @@ const fn variant(value: &Value) -> &'static str {
         Value::Position(_) => "Position",
         Value::Inventory(_) => "Inventory",
         Value::StringSet(_) => "StringSet",
+        Value::StringList(_) => "StringList",
         Value::Set(_) => "Set",
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",
@@ -185,6 +186,13 @@ fn value_and_twin() -> impl Strategy<Value = (Value, Value)> {
             let mut twin: Vec<String> = set.iter().rev().cloned().collect();
             twin.extend(set.first().cloned());
             (Value::StringSet(set), Value::StringSet(twin))
+        }),
+        // `other_accounts`: sorted and unique, so its only twin is itself.
+        tags().prop_map(|ts| {
+            let mut list: Vec<String> = ts.iter().map(|t| (*t).to_string()).collect();
+            list.sort_unstable();
+            list.dedup();
+            (Value::StringList(list.clone()), Value::StringList(list))
         }),
         (prop::collection::vec(decimal(), 0..3), 0u32..3).prop_map(|(ds, k)| {
             let set = ds.iter().copied().map(Value::Number).collect();

@@ -1418,7 +1418,7 @@ impl Executor<'_> {
                 // Posting-level
                 posting_flag,
                 Value::String(posting.account.to_string()),
-                Value::StringSet(other_accounts),
+                Value::StringList(other_accounts),
                 number,
                 currency,
                 cost_number,

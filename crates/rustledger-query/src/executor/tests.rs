@@ -3087,14 +3087,15 @@ fn scan_shares_one_account_set_per_transaction() {
         .execute(&parse("SELECT account, accounts, other_accounts").expect("parses"))
         .expect("runs");
     let set = |v: &[&str]| Value::StringSet(v.iter().map(ToString::to_string).collect());
+    let list = |v: &[&str]| Value::StringList(v.iter().map(ToString::to_string).collect());
     assert_eq!(
         result.rows[0][2],
-        set(&["Assets:Bank", "Expenses:A", "Expenses:B"])
+        list(&["Assets:Bank", "Expenses:A", "Expenses:B"])
     );
-    assert_eq!(result.rows[1][2], set(&["Assets:Bank", "Expenses:A"]));
-    assert_eq!(result.rows[3][2], set(&["Expenses:A", "Expenses:B"]));
+    assert_eq!(result.rows[1][2], list(&["Assets:Bank", "Expenses:A"]));
+    assert_eq!(result.rows[3][2], list(&["Expenses:A", "Expenses:B"]));
     assert_eq!(result.rows[4][1], set(&["Assets:Bank", "Expenses:C"]));
-    assert_eq!(result.rows[5][2], set(&["Expenses:C"]));
+    assert_eq!(result.rows[5][2], list(&["Expenses:C"]));
 }
 
 /// A posting-level FROM filter reading `accounts` / `other_accounts` shares
@@ -3754,7 +3755,9 @@ fn system_tables_describe_their_real_columns() {
             )
         }
         Value::Metadata(_) | Value::TableMeta(_) => matches!(declared, "metadata" | "dict"),
-        Value::StringSet(_) | Value::Set(_) => matches!(declared, "set" | "frozenset" | "set[str]"),
+        Value::StringSet(_) | Value::StringList(_) | Value::Set(_) => {
+            matches!(declared, "set" | "frozenset" | "set[str]")
+        }
         other => other.type_name() == declared,
     };
 

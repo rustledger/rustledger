@@ -554,16 +554,17 @@ impl Executor<'_> {
                 || TxnAccounts::of(&ctx.transaction).accounts(),
                 |set| set.accounts(),
             ))),
-            // The accounts of every OTHER posting, as a sorted set. Only this
-            // posting is excluded: another posting to the same account still
-            // counts (bean-query: `sorted({p.account for p in entry.postings
-            // if p is not context.posting})`, #2483).
+            // The accounts of every OTHER posting, as a sorted list (#3592),
+            // as bean-query computes it. Only this posting is excluded:
+            // another posting to the same account still counts (bean-query:
+            // `sorted({p.account for p in entry.postings if p is not
+            // context.posting})`, #2483).
             //
             // The scan builds the set once per transaction (#2504); a context
             // built without it (a FROM filter's) builds it here.
             "other_accounts" => {
                 let account = posting.account.as_ref();
-                Ok(Value::StringSet(ctx.txn_accounts.as_ref().map_or_else(
+                Ok(Value::StringList(ctx.txn_accounts.as_ref().map_or_else(
                     || TxnAccounts::of(&ctx.transaction).others(account),
                     |set| set.others(account),
                 )))

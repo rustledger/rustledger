@@ -869,18 +869,19 @@ fn other_accounts_on_a_synthesized_self_transfer() {
          AND 'Equity:Earnings:Previous' NOT IN accounts",
     );
     let one = r#"StringSet(["Equity:Opening-Balances"])"#;
+    let other = r#"StringList(["Equity:Opening-Balances"])"#;
     assert_eq!(
         got,
         vec![
             vec![
                 "Equity:Opening-Balances".to_string(),
                 one.to_string(),
-                one.to_string()
+                other.to_string()
             ],
             vec![
                 "Equity:Opening-Balances".to_string(),
                 one.to_string(),
-                one.to_string()
+                other.to_string()
             ],
         ],
     );

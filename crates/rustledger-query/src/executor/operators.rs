@@ -533,7 +533,7 @@ impl Executor<'_> {
             Value::String(s) => !s.is_empty(),
             Value::Integer(i) => *i != 0,
             Value::Number(n) => !n.is_zero(),
-            Value::StringSet(s) => !s.is_empty(),
+            Value::StringSet(s) | Value::StringList(s) => !s.is_empty(),
             Value::Set(s) => !s.is_empty(),
             Value::Metadata(m) => !m.is_empty(),
             Value::Object(o) | Value::TableMeta(o) => !o.is_empty(),
@@ -591,8 +591,8 @@ impl Executor<'_> {
     /// value that way; the metadata maps are what `IN` is written against.
     fn value_in(&self, left: &Value, right: &Value) -> Result<bool, QueryError> {
         match right {
-            // StringSet from columns like tags, links.
-            Value::StringSet(set) => match left {
+            // A string set or list from a column: tags, links, other_accounts.
+            Value::StringSet(set) | Value::StringList(set) => match left {
                 Value::String(needle) => Ok(set.contains(needle)),
                 _ => Err(QueryError::Type(
                     "IN/NOT IN requires string left operand for StringSet".to_string(),
@@ -912,6 +912,11 @@ impl Executor<'_> {
             (Value::Amount(a), Value::Amount(b)) => Self::amount_order(a, b),
             (Value::Position(a), Value::Position(b)) => Self::position_order(a, b),
             (Value::Inventory(a), Value::Inventory(b)) => Self::inventory_order(a, b),
+            // `other_accounts`, a Python list in bean-query: lists compare
+            // element by element, a list that is a prefix of another first
+            // (#3592). Python orders frozensets by inclusion, not totally,
+            // so a `StringSet` stays unordered.
+            (Value::StringList(a), Value::StringList(b)) => a.cmp(b),
             // Compare intervals by approximate days
             (Value::Interval(a), Value::Interval(b)) => a.to_approx_days().cmp(&b.to_approx_days()),
             _ => std::cmp::Ordering::Equal, // Can't compare other types

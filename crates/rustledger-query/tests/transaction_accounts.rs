@@ -61,7 +61,7 @@ fn test_account_sets_in_from_and_where_exclude_only_the_current_posting() {
 fn test_other_accounts_excludes_only_the_current_posting() {
     let directives = fixture();
     let mut executor = Executor::new(&directives);
-    let set = |names: &[&str]| Value::StringSet(names.iter().map(|n| (*n).to_string()).collect());
+    let set = |names: &[&str]| Value::StringList(names.iter().map(|n| (*n).to_string()).collect());
     let row = |account: &str, others: &[&str]| vec![Value::String(account.into()), set(others)];
     // A repeated account stays in the set of its other posting; a posting's
     // own account drops out only once.

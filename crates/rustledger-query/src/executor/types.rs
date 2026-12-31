@@ -164,6 +164,19 @@ pub enum Value {
     Inventory(std::sync::Arc<Inventory>),
     /// Set of strings (tags, links).
     StringSet(Vec<String>),
+    /// A sorted list of strings: the `other_accounts` column, which
+    /// bean-query 0.2.0 computes as `sorted({...})`, a Python `list`, though
+    /// its registry types the column `set` (#3592). So `repr()` and `str()`
+    /// read `['Income:Bonus', 'Income:Job']` and `ORDER BY` compares two
+    /// lists element by element, as Python does, where a [`Self::StringSet`]
+    /// reads as the frozenset it is. The list-ness is the value's, so it
+    /// holds through an alias or a subquery.
+    ///
+    /// Everything else reads it as a [`Self::StringSet`]: its type is `set`,
+    /// `IN` searches it, and every renderer (text, CSV, JSON, WASM, the FFI
+    /// component) prints it as one. The members are sorted and unique, as
+    /// `sorted()` of a set leaves them.
+    StringList(Vec<String>),
     /// Generic set of values for IN operator (supports mixed types).
     Set(Vec<Self>),
     /// Metadata dictionary. Boxed to reduce enum size.
@@ -239,7 +252,7 @@ impl Value {
             Self::Amount(_) => "amount",
             Self::Position(_) => "position",
             Self::Inventory(_) => "inventory",
-            Self::StringSet(_) | Self::Set(_) => "set",
+            Self::StringSet(_) | Self::StringList(_) | Self::Set(_) => "set",
             Self::Metadata(_) | Self::TableMeta(_) => "dict",
             Self::Interval(_) => "relativedelta",
             Self::Object(_) | Self::Null => "object",
@@ -323,6 +336,9 @@ impl Value {
                 std::sync::Arc::ptr_eq(a, b) || same_inventory(a, b)
             }
             (Self::StringSet(a), Self::StringSet(b)) => sorted_set(a) == sorted_set(b),
+            // Python's list equality: element by element, in order. A list
+            // is never the same value as a frozenset.
+            (Self::StringList(a), Self::StringList(b)) => a == b,
             (Self::Set(a), Self::Set(b)) => same_values(a, b),
             (Self::Metadata(a), Self::Metadata(b)) => {
                 a.len() == b.len()
@@ -412,6 +428,10 @@ impl Value {
                 for s in sorted_set(ss) {
                     s.hash(state);
                 }
+            }
+            Self::StringList(items) => {
+                14u8.hash(state);
+                items.hash(state);
             }
             Self::Set(values) => {
                 8u8.hash(state);

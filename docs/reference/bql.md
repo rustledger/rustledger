@@ -549,9 +549,10 @@ bean-query's, to the digit.
 
 `str(x)` renders any value as text. A position or inventory reads as Python
 prints it, as in bean-query: `10 USD`, `2 HOOL {100 USD, 2024-01-05}`,
-`(10 USD, 3 EUR)`, and `()` for an empty one. A set, metadata or an `entry`
-reads as its cell does (`t1, t2`, `{key: value}`), where bean-query prints the
-Python repr (`frozenset({'t1'})`). `other_accounts` is a list, as in
+`(10 USD, 3 EUR)`, and `()` for an empty one. A set reads as its elements,
+sorted and joined with `,` (`t1,t2`), the same string as `joinstr()` and the
+CSV cell; metadata or an `entry` reads as its cell does (`{key: value}`).
+bean-query prints the Python repr of each (`frozenset({'t1'})`). `other_accounts` is a list, as in
 bean-query, and reads as it does there: `['Income:Bonus', 'Income:Job']`.
 
 `repr(x)` is Python's `repr()` of the value, as in bean-query:

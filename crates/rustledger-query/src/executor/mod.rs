@@ -3283,7 +3283,12 @@ impl<'a> Executor<'a> {
             "JOINSTR" => {
                 // Mirror the former lazy `eval_joinstr`: require >=1 argument,
                 // SKIP nulls, and stringify every other non-String/Set arg via
-                // `value_to_string`, joining with ", " (a comma+space).
+                // `value_to_string`. The parts join with a bare `,`, as
+                // bean-query's `','.join(values)` does (#3598): `a,b`. A set's
+                // elements are in sorted order, as its cell is, where
+                // bean-query's are in the set's hash order, which changes from
+                // run to run; several arguments are an rledger
+                // extension (bean-query takes one set) and join the same way.
                 if args.is_empty() {
                     return Err(QueryError::InvalidArguments(
                         "JOINSTR".to_string(),
@@ -3294,14 +3299,19 @@ impl<'a> Executor<'a> {
                 for v in args {
                     match v {
                         Value::String(s) => parts.push(s.clone()),
-                        Value::StringSet(ss) | Value::StringList(ss) => {
-                            parts.extend(ss.iter().cloned());
+                        Value::StringSet(ss) => {
+                            let mut sorted: Vec<&String> = ss.iter().collect();
+                            sorted.sort_unstable();
+                            parts.extend(sorted.into_iter().cloned());
                         }
+                        // A list (`other_accounts`) joins in its own order,
+                        // as Python's join of a list does.
+                        Value::StringList(ss) => parts.extend(ss.iter().cloned()),
                         Value::Null => {}
                         other => parts.push(Self::value_to_string(other)),
                     }
                 }
-                Ok(Value::String(parts.join(", ")))
+                Ok(Value::String(parts.join(",")))
             }
             // Account metadata functions — look up open/close info
             "OPEN_DATE" => {

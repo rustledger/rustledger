@@ -123,7 +123,25 @@ fn write_csv<W: Write>(
                 line.push(',');
             }
             cell.clear();
-            renderer.push(value, &mut cell);
+            match value {
+                // A set or list cell joins its elements, sorted, with a bare
+                // `,`, as bean-query's `SetRenderer` does under `render_csv`
+                // (`listsep=','`): `"a,b"` (#3598). The text writer sorts
+                // them too and joins with two spaces. Only the top-level
+                // cell: a set nested in an entry or a map keeps the `, ` of
+                // `str()` (Q-11).
+                Value::StringSet(set) | Value::StringList(set) => {
+                    let mut sorted: Vec<&String> = set.iter().collect();
+                    sorted.sort_unstable();
+                    for (i, s) in sorted.into_iter().enumerate() {
+                        if i > 0 {
+                            cell.push(',');
+                        }
+                        cell.push_str(s);
+                    }
+                }
+                _ => renderer.push(value, &mut cell),
+            }
             push_escaped_csv(&cell, &mut line);
         }
         line.push('\n');

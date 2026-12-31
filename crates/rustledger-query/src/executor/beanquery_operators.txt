@@ -1,0 +1,35 @@
+# bean-query 0.2.0 (beancount 3.2.3) arithmetic operators: name (operand types) result type.
+# Written by scripts/gen-beanquery-function-signatures.py --operators; do not edit.
+neg (decimal) decimal
+neg (int) int
+mul (int, int) int
+mul (int, decimal) decimal
+mul (decimal, int) decimal
+mul (decimal, decimal) decimal
+div (int, decimal) decimal
+div (decimal, int) decimal
+div (decimal, decimal) decimal
+div (int, int) decimal
+mod (decimal, decimal) decimal
+mod (int, decimal) decimal
+mod (decimal, int) decimal
+mod (int, int) int
+add (relativedelta, relativedelta) relativedelta
+add (relativedelta, date) date
+add (date, relativedelta) date
+add (str, str) str
+add (int, int) int
+add (int, decimal) decimal
+add (decimal, int) decimal
+add (decimal, decimal) decimal
+add (date, int) date
+add (int, date) date
+sub (relativedelta, relativedelta) date
+sub (relativedelta, date) date
+sub (date, relativedelta) date
+sub (int, int) int
+sub (int, decimal) decimal
+sub (decimal, int) decimal
+sub (decimal, decimal) decimal
+sub (date, int) date
+sub (date, date) int

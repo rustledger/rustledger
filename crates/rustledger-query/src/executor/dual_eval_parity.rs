@@ -145,6 +145,7 @@ fn shared_pure_functions_agree_across_both_paths() {
         ("INT", vec![Value::Number(dec!(3.9))]),
         ("DECIMAL", vec![s("3.5")]),
         ("STR", vec![Value::Integer(42)]),
+        ("REPR", vec![s("it's")]),
         ("BOOL", vec![Value::Integer(1)]),
     ];
     for (name, args) in cases {

@@ -26,11 +26,25 @@ bean-query upgrade:
     uvx -q --with beanquery==0.2.0 --from beancount==3.2.3 python -I \\
         scripts/gen-beanquery-function-signatures.py \\
         > crates/rustledger-query/src/executor/beanquery_functions.txt
+
+With `--operators` it prints bean-query's arithmetic operators instead
+(`query_compile.OPERATORS`: unary `-` and `+ - * / %`, #3583), in the same
+form, each under its AST class's name lower-cased (`neg`, `add`, ...), as
+its compile errors name it. That output is checked in as
+`crates/rustledger-query/src/executor/beanquery_operators.txt`, which
+`test_operator_signatures_match_beanquery` compares with rledger's
+`OPERATORS` table:
+
+    uvx -q --with beanquery==0.2.0 --from beancount==3.2.3 python -I \\
+        scripts/gen-beanquery-function-signatures.py --operators \\
+        > crates/rustledger-query/src/executor/beanquery_operators.txt
 """
 
 import importlib.metadata
+import sys
 
 from beanquery import query_compile, types
+from beanquery.parser import ast
 
 # Loaded for its side effect: importing it registers the functions.
 importlib.import_module("beanquery.query_env")
@@ -54,7 +68,31 @@ def marker(index, dtype):
         return base
 
 
+def operators():
+    """Print the arithmetic operators' signatures, one operator's in its
+    registration order."""
+    print(
+        f"# bean-query {importlib.metadata.version('beanquery')} "
+        f"(beancount {importlib.metadata.version('beancount')}) "
+        "arithmetic operators: name (operand types) result type."
+    )
+    print(
+        "# Written by scripts/gen-beanquery-function-signatures.py --operators; "
+        "do not edit."
+    )
+    for node in [ast.Neg, ast.Mul, ast.Div, ast.Mod, ast.Add, ast.Sub]:
+        for op in query_compile.OPERATORS[node]:
+            intypes = op.__intypes__
+            operands = [query_compile.EvalConstant(None, t) for t in intypes]
+            dtype = op(*operands).dtype
+            args = ", ".join(type_name(t) for t in intypes)
+            print(f"{node.__name__.lower()} ({args}) {type_name(dtype)}")
+
+
 def main():
+    if sys.argv[1:] == ["--operators"]:
+        operators()
+        return
     print(
         f"# bean-query {importlib.metadata.version('beanquery')} "
         f"(beancount {importlib.metadata.version('beancount')}) "

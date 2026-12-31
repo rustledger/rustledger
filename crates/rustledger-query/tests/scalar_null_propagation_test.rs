@@ -138,8 +138,12 @@ fn two_arg_scalars_propagate_null_second_arg() {
 /// `safediv(NULL-yielding, x) * 100`).
 #[test]
 fn arithmetic_propagates_null() {
-    let cell = first_cell("SELECT upper(payee) * 100 LIMIT 1");
+    // `cost_number`, a decimal, is NULL on the fixture's cost-less
+    // postings. (This read `upper(payee) * 100`, a string times an int,
+    // which bean-query refuses before any row is read, as rledger now does:
+    // `operator "mul(str, int)" not supported`, #3583.)
+    let cell = first_cell("SELECT cost_number * 100 LIMIT 1");
     assert_eq!(cell, Value::Null, "NULL * 100 must be NULL");
-    let cell = first_cell("SELECT 100 + upper(payee) LIMIT 1");
+    let cell = first_cell("SELECT 100 + cost_number LIMIT 1");
     assert_eq!(cell, Value::Null, "100 + NULL must be NULL");
 }

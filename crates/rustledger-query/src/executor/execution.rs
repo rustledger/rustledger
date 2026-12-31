@@ -1122,6 +1122,13 @@ impl Executor<'_> {
             return value;
         }
 
+        // `repr(other_accounts)` passed through a subquery is still the list
+        // it is on the postings (#3583, see `repr_reads_list`).
+        if name_upper == "REPR" && Self::repr_reads_list(func) {
+            let value = self.evaluate_subquery_expr(&func.args[0], row, column_map)?;
+            return Ok(Self::value_to_repr_list(&value));
+        }
+
         // Evaluate function arguments.
         let args: Vec<Value> = func
             .args
@@ -1592,13 +1599,15 @@ impl Executor<'_> {
         )));
         match self.evaluate_function_on_values(name, &[sample]) {
             Ok(Value::Amount(_) | Value::Position(_) | Value::Inventory(_)) => Ok(()),
-            // `str` is the one text-valued function bean-query types on a
-            // position (`currency(position)` and the like it refuses, so a
-            // text result alone does not qualify). JOURNAL shows `f(position)`
-            // and `f(balance)` as cells and never sums them, so bean-query
-            // runs `JOURNAL ... AT str`; BALANCES sums them, and bean-query
-            // refuses `sum(str)` there.
-            Ok(Value::String(_)) if name.eq_ignore_ascii_case("STR") => {
+            // `str` and `repr` are the text-valued functions bean-query types
+            // on a position (`currency(position)` and the like it refuses, so
+            // a text result alone does not qualify). JOURNAL shows
+            // `f(position)` and `f(balance)` as cells and never sums them, so
+            // bean-query runs `JOURNAL ... AT str`; BALANCES sums them, and
+            // bean-query refuses `sum(str)` there.
+            Ok(Value::String(_))
+                if name.eq_ignore_ascii_case("STR") || name.eq_ignore_ascii_case("REPR") =>
+            {
                 if journal {
                     Ok(())
                 } else {

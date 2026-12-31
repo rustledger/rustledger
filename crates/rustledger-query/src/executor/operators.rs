@@ -81,8 +81,17 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
         .map_err(|_| QueryError::Evaluation("date overflow".to_string()))
 }
 
+/// The result of `+`, `-` or `*` on two integers: an integer, as
+/// bean-query types it (`add(int, int)` is `int`, #3583), so `repr(2 * 3)`
+/// is `6` there and here. NULL where it overflows, as a decimal operation
+/// that overflows is (see `arithmetic_op`); Python's integers do not.
+fn integer_result(result: Option<i64>) -> Value {
+    result.map_or(Value::Null, Value::Integer)
+}
+
 /// An untyped (metadata) value `value`, cast to the type of `other` as
-/// bean-query's compiler casts it before a comparison (#3507): with its
+/// bean-query's compiler casts it before a comparison (#3507) or an
+/// arithmetic operation (#3583): with its
 /// `str()`, `decimal()` (for an `int` as well: "the Beancount parser does
 /// not emit int typed values"), or `date()`. Those return NULL where the
 /// value does not convert, so `decimal('abc')` and `date(1234)` are NULL,
@@ -141,7 +150,11 @@ impl Executor<'_> {
     /// takes for a binary operation it has the expression of.
     ///
     /// It is [`Self::binary_op_on_values`], after bean-query's cast of an
-    /// untyped operand in a comparison (#3507). A metadata value has no type
+    /// untyped operand in a comparison (#3507) or an arithmetic operation
+    /// (#3583: `entry_meta('n') + 'a'` is `str(entry_meta('n')) + 'a'`,
+    /// `meta('n') * 2` NULL where `n` is no number, as there; compile-time
+    /// typing of the same cast in `signatures::binary_operator_type`). A
+    /// metadata value has no type
     /// until it is read, so bean-query's compiler wraps it in a cast to the
     /// other operand's type (`compiler.py`, `_binaryop`): `entry_meta('check')
     /// = '1234'` compares `str(entry_meta('check'))`, which matches a `check:
@@ -165,6 +178,11 @@ impl Executor<'_> {
                 | BinaryOperator::Le
                 | BinaryOperator::Gt
                 | BinaryOperator::Ge
+                | BinaryOperator::Add
+                | BinaryOperator::Sub
+                | BinaryOperator::Mul
+                | BinaryOperator::Div
+                | BinaryOperator::Mod
         ) {
             use super::evaluation::is_untyped;
             match (is_untyped(&op.left), is_untyped(&op.right)) {
@@ -242,6 +260,8 @@ impl Executor<'_> {
                 Value::Null => Ok(Value::Null),
                 Value::Number(n) => Ok(Value::Number(-*n)),
                 Value::Integer(i) => Ok(Value::Integer(-*i)),
+                // A bool is an int to bean-query's `-` (#3583): `-TRUE` is -1.
+                Value::Boolean(b) => Ok(Value::Integer(-i64::from(*b))),
                 _ => Err(QueryError::Type(
                     "negation requires numeric value".to_string(),
                 )),
@@ -728,6 +748,10 @@ impl Executor<'_> {
                     // Python scale semantics, so `0.00 + 1` is `1.00` as
                     // bean-query renders it, not `1` — the same rule SUM
                     // accumulates by. See `rustledger_core::add_python_scale`.
+                    (Value::Integer(a), Value::Integer(b)) => Ok(integer_result(a.checked_add(*b))),
+                    // bean-query's `add(str, str)` joins them (#3583); this
+                    // failed with "arithmetic requires numeric values".
+                    (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
                     _ => self.arithmetic_op(left, right, rustledger_core::checked_add_python_scale),
                 }
             }
@@ -760,14 +784,16 @@ impl Executor<'_> {
                             )
                         })
                     }
+                    (Value::Integer(a), Value::Integer(b)) => Ok(integer_result(a.checked_sub(*b))),
                     _ => self.arithmetic_op(left, right, rustledger_core::checked_sub_python_scale),
                 }
             }
             // Python's scale on a zero product, as `+` and `-` above: `0.00 * 2`
             // is `0.00` in bean-query, where `checked_mul` gives `0`.
-            BinaryOperator::Mul => {
-                self.arithmetic_op(left, right, rustledger_core::checked_mul_python_scale)
-            }
+            BinaryOperator::Mul => match (left, right) {
+                (Value::Integer(a), Value::Integer(b)) => Ok(integer_result(a.checked_mul(*b))),
+                _ => self.arithmetic_op(left, right, rustledger_core::checked_mul_python_scale),
+            },
             // Python's ideal-exponent rule, same as AVG — see
             // `rustledger_core::checked_div_python_scale`. Unlike `avg`, this
             // operator DOES exist in bean-query, so the divergence was

@@ -133,10 +133,12 @@ pub enum QueryError {
     /// A comparison between two types no operator compares, known from the
     /// query alone: `date = '2024-03-01'`, `year = '2024'`, `number < 'x'`
     /// (#3507), or two of a type with no comparison, such as `bool` or
-    /// `amount`.
+    /// `amount`; or an arithmetic operation on types it has no signature
+    /// for: `TRUE + 1`, `number + NULL`, `units(position) * 2` (#3583).
     ///
     /// Holds bean-query's name of the operator (`equal`, `notequal`,
-    /// `less`, `lesseq`, `greater`, `greatereq`) and of each operand's type.
+    /// `less`, `lesseq`, `greater`, `greatereq`, `add`, `sub`, `mul`,
+    /// `div`, `mod`) and of each operand's type.
     /// Bean-query message: `operator "equal(date, str)" not supported`. Same
     /// wording reused for upstream parity.
     #[error("operator \"{op}({left}, {right})\" not supported")]
@@ -147,6 +149,19 @@ pub enum QueryError {
         left: String,
         /// The right operand's type.
         right: String,
+    },
+    /// A unary operator applied to a type it has no signature for, known
+    /// from the query alone: `-'x'`, `-NULL`, `-meta('n')` (#3583).
+    ///
+    /// Holds bean-query's name of the operator (`neg`) and of the operand's
+    /// type. Bean-query message: `operator "neg(str)" not supported`. Same
+    /// wording reused for upstream parity.
+    #[error("operator \"{op}({operand})\" not supported")]
+    UnaryOperatorNotSupported {
+        /// The operator, as bean-query names it.
+        op: String,
+        /// The operand's type.
+        operand: String,
     },
     /// A `BETWEEN` whose three operands are not all numbers, all dates or
     /// all strings, known from the query alone: `date BETWEEN '2024-01-01'

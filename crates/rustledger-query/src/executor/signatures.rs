@@ -166,6 +166,7 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("possign", &["amount", "str"], "amount"),
     sig("possign", &["decimal", "str"], "decimal"),
     sig("quarter", &["date"], "str"),
+    sig("repr", &["any"], "str"),
     sig("root", &["str", "int"], "str"),
     sig("root", &["str"], "str"),
     sig("round", &["int", "int"], "int"),
@@ -228,6 +229,128 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("weight", &["inventory"], "inventory"),
     sig("ymonth", &["date"], "str"),
 ];
+
+/// Every signature of BQL's arithmetic operators (#3583): `neg` (unary
+/// `-`), `mul`, `div`, `mod`, `add` and `sub`, as bean-query 0.2.0
+/// registers them (`query_compile.py`, `unaryop` and `binaryop`), one
+/// operator's in its registration order, then, marked, what rledger adds.
+///
+/// [`unary_operator_type`] and [`binary_operator_type`] resolve an
+/// operation against it as bean-query's compiler does, which types an
+/// arithmetic expression before any row is read and refuses one on types it
+/// has no signature for. `test_operator_signatures_match_beanquery` checks
+/// bean-query's part against a snapshot of its registry
+/// (`beanquery_operators.txt`, written by
+/// `scripts/gen-beanquery-function-signatures.py --operators`).
+pub(super) const OPERATORS: &[Signature] = &[
+    sig("neg", &["decimal"], "decimal"),
+    sig("neg", &["int"], "int"),
+    sig("mul", &["int", "int"], "int"),
+    sig("mul", &["int", "decimal"], "decimal"),
+    sig("mul", &["decimal", "int"], "decimal"),
+    sig("mul", &["decimal", "decimal"], "decimal"),
+    sig("div", &["int", "decimal"], "decimal"),
+    sig("div", &["decimal", "int"], "decimal"),
+    sig("div", &["decimal", "decimal"], "decimal"),
+    sig("div", &["int", "int"], "decimal"),
+    sig("mod", &["decimal", "decimal"], "decimal"),
+    sig("mod", &["int", "decimal"], "decimal"),
+    sig("mod", &["decimal", "int"], "decimal"),
+    sig("mod", &["int", "int"], "int"),
+    sig("add", &["relativedelta", "relativedelta"], "relativedelta"),
+    sig("add", &["relativedelta", "date"], "date"),
+    sig("add", &["date", "relativedelta"], "date"),
+    sig("add", &["str", "str"], "str"),
+    sig("add", &["int", "int"], "int"),
+    sig("add", &["int", "decimal"], "decimal"),
+    sig("add", &["decimal", "int"], "decimal"),
+    sig("add", &["decimal", "decimal"], "decimal"),
+    sig("add", &["date", "int"], "date"),
+    sig("add", &["int", "date"], "date"),
+    // rledger: a whole-valued decimal is a count of days too, `date + 30.0`
+    // (#2324, compatibility.md Q-5), where bean-query refuses
+    // `add(date, decimal)`.
+    sig("add", &["date", "decimal"], "date"),
+    sig("add", &["decimal", "date"], "date"),
+    // bean-query types the difference of two intervals `date`, though the
+    // value it computes is an interval (which it then fails to render).
+    sig("sub", &["relativedelta", "relativedelta"], "date"),
+    sig("sub", &["relativedelta", "date"], "date"),
+    sig("sub", &["date", "relativedelta"], "date"),
+    sig("sub", &["int", "int"], "int"),
+    sig("sub", &["int", "decimal"], "decimal"),
+    sig("sub", &["decimal", "int"], "decimal"),
+    sig("sub", &["decimal", "decimal"], "decimal"),
+    sig("sub", &["date", "int"], "date"),
+    sig("sub", &["date", "date"], "int"),
+    // rledger: as `add` above (Q-5).
+    sig("sub", &["date", "decimal"], "date"),
+];
+
+/// The type of the unary operation `op` (`neg`) on an operand of type `ty`,
+/// as bean-query's compiler gives it (`_unaryop`): the first signature of
+/// `op` in [`OPERATORS`] that one of `ty`'s [`bases`] matches, so `-TRUE` is
+/// an `int`. `None` when none does: bean-query refuses it, `operator
+/// "neg(str)" not supported`.
+pub(super) fn unary_operator_type(op: &str, ty: &'static str) -> Option<&'static str> {
+    let overloads: Vec<&Signature> = OPERATORS
+        .iter()
+        .filter(|s| s.name == op && s.args.len() == 1)
+        .collect();
+    let found = first_match(&overloads, &[ty], &mut Vec::with_capacity(1))?;
+    result_type(found, &[Some(ty)])
+}
+
+/// The type of the binary arithmetic operation `op` (`add`, `sub`, `mul`,
+/// `div`, `mod`) on operands of types `left` and `right`, as bean-query's
+/// compiler gives it (`_binaryop`).
+///
+/// The signature of `op` in [`OPERATORS`] taking exactly these types: no
+/// [`bases`] here, bean-query compares the operand types with `==`, so
+/// `TRUE + 1` is `add(bool, int)` and refused. When there is none, and one
+/// operand is an untyped metadata value (`object`) and the other is not,
+/// the untyped one is cast to the other's type (to `decimal` for an `int`)
+/// and the lookup repeated, provided the type has a cast (`bool`, `date`,
+/// `decimal`, `int`, `str`, bean-query's `types.MAP`); so `meta('n') + 1`
+/// is a `decimal`, and `meta('d') + date` is `add(date, date)`, refused.
+/// [`super::Executor::binary_op_on_operands`] makes the same cast when the
+/// row is read.
+///
+/// # Errors
+///
+/// The operand types bean-query names when it refuses the operation, after
+/// any cast: `("bool", "int")` for `TRUE + 1`, `("object", "amount")` for
+/// `meta('n') + units(position)`.
+pub(super) fn binary_operator_type(
+    op: &str,
+    mut left: &'static str,
+    mut right: &'static str,
+) -> Result<&'static str, (&'static str, &'static str)> {
+    // The type bean-query casts an untyped operand to, meeting `other`.
+    let cast_to = |other: &'static str| match other {
+        "int" => Some("decimal"),
+        "bool" | "date" | "decimal" | "str" => Some(other),
+        _ => None,
+    };
+    loop {
+        if let Some(Returns::Type(ty)) = OPERATORS
+            .iter()
+            .find(|s| s.name == op && s.args == [left, right])
+            .map(|s| s.returns)
+        {
+            return Ok(ty);
+        }
+        match (left, right) {
+            ("object", other) if other != "object" => {
+                left = cast_to(other).ok_or((left, right))?;
+            }
+            (other, "object") if other != "object" => {
+                right = cast_to(other).ok_or((left, right))?;
+            }
+            _ => return Err((left, right)),
+        }
+    }
+}
 
 /// The types a value of type `ty` is also taken as when a signature is
 /// matched, most specific first: bean-query's `_bases`, the Python classes
@@ -371,14 +494,22 @@ pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FUNCTIONS, Returns, function_type};
+    use super::{
+        FUNCTIONS, OPERATORS, Returns, binary_operator_type, function_type, unary_operator_type,
+    };
     use std::collections::BTreeSet;
 
     /// bean-query 0.2.0's registry, as `scripts/gen-beanquery-function-signatures.py`
     /// prints it: `(name, argument types, result type)`, `$1` for the first
     /// argument's type.
     fn beanquery_signatures() -> Vec<(String, Vec<String>, String)> {
-        include_str!("beanquery_functions.txt")
+        parse_snapshot(include_str!("beanquery_functions.txt"))
+    }
+
+    /// One snapshot the generator wrote, `name (argument types) result`
+    /// per line.
+    fn parse_snapshot(snapshot: &str) -> Vec<(String, Vec<String>, String)> {
+        snapshot
             .lines()
             .filter(|line| !line.starts_with('#') && !line.is_empty())
             .map(|line| {
@@ -487,7 +618,7 @@ mod tests {
             .copied()
             .filter(|name| !declared.contains(*name))
             .collect();
-        assert_eq!(missing, ["repr"]);
+        assert_eq!(missing, Vec::<&str>::new());
 
         for name in names.iter().filter(|name| declared.contains(**name)) {
             let theirs: Vec<(Vec<String>, String)> = beanquery
@@ -548,6 +679,110 @@ mod tests {
         ];
         for (name, args, expected) in cases {
             assert_eq!(function_type(name, args), *expected, "{name}({args:?})");
+        }
+    }
+
+    /// The drift guard of #3583: every arithmetic operator signature
+    /// bean-query 0.2.0 registers is in `OPERATORS`, one operator's in its
+    /// order, with its result type, against the checked-in snapshot of its
+    /// registry; anything else there is rledger's own (`date + 30.0`, Q-5).
+    #[test]
+    fn test_operator_signatures_match_beanquery() {
+        let beanquery = parse_snapshot(include_str!("beanquery_operators.txt"));
+        assert_eq!(beanquery.len(), 33, "the snapshot came back: {beanquery:?}");
+        let ours: Vec<(String, Vec<String>, String)> = OPERATORS
+            .iter()
+            .map(|s| {
+                (
+                    s.name.to_string(),
+                    s.args.iter().map(|a| (*a).to_string()).collect(),
+                    result_name(s.returns),
+                )
+            })
+            .collect();
+        let shared: Vec<_> = ours
+            .iter()
+            .filter(|ours| {
+                beanquery
+                    .iter()
+                    .any(|theirs| theirs.0 == ours.0 && theirs.1 == ours.1)
+            })
+            .cloned()
+            .collect();
+        let mut theirs_by_op = beanquery.clone();
+        theirs_by_op.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut shared_by_op = shared;
+        shared_by_op.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(shared_by_op, theirs_by_op);
+        let own: Vec<String> = ours
+            .iter()
+            .filter(|ours| {
+                !beanquery
+                    .iter()
+                    .any(|theirs| theirs.0 == ours.0 && theirs.1 == ours.1)
+            })
+            .map(|(name, args, _)| format!("{name}({})", args.join(", ")))
+            .collect();
+        assert_eq!(
+            own,
+            [
+                "add(date, decimal)",
+                "add(decimal, date)",
+                "sub(date, decimal)"
+            ]
+        );
+    }
+
+    /// Resolution as bean-query's `_binaryop` and `_unaryop` do it.
+    #[test]
+    fn test_operator_type_resolves_as_beanquery() {
+        let binary: &[(&str, &str, &str, Result<&str, (&str, &str)>)] = &[
+            ("mul", "decimal", "int", Ok("decimal")),
+            ("mul", "int", "int", Ok("int")),
+            ("div", "int", "int", Ok("decimal")),
+            ("mod", "int", "int", Ok("int")),
+            ("add", "str", "str", Ok("str")),
+            ("sub", "date", "date", Ok("int")),
+            ("add", "int", "date", Ok("date")),
+            ("sub", "int", "date", Err(("int", "date"))),
+            ("add", "date", "relativedelta", Ok("date")),
+            ("sub", "relativedelta", "relativedelta", Ok("date")),
+            // rledger's `date + 30.0` (Q-5).
+            ("add", "date", "decimal", Ok("date")),
+            // No bases: a bool is no int here.
+            ("add", "bool", "int", Err(("bool", "int"))),
+            ("add", "decimal", "NULL", Err(("decimal", "NULL"))),
+            ("mul", "amount", "int", Err(("amount", "int"))),
+            // An untyped operand is cast to the other's type, an int's to
+            // decimal.
+            ("add", "object", "int", Ok("decimal")),
+            ("add", "str", "object", Ok("str")),
+            ("sub", "object", "date", Ok("int")),
+            ("add", "object", "date", Err(("date", "date"))),
+            ("add", "object", "bool", Err(("bool", "bool"))),
+            ("mul", "object", "str", Err(("str", "str"))),
+            ("add", "object", "amount", Err(("object", "amount"))),
+            ("add", "object", "NULL", Err(("object", "NULL"))),
+            ("mul", "object", "object", Err(("object", "object"))),
+        ];
+        for (op, left, right, expected) in binary {
+            assert_eq!(
+                binary_operator_type(op, left, right),
+                *expected,
+                "{op}({left}, {right})"
+            );
+        }
+        let unary: &[(&str, Option<&str>)] = &[
+            ("decimal", Some("decimal")),
+            ("int", Some("int")),
+            ("bool", Some("int")),
+            ("str", None),
+            ("object", None),
+            ("NULL", None),
+            ("amount", None),
+        ];
+        for (ty, expected) in unary {
+            assert_eq!(unary_operator_type("neg", ty), *expected, "neg({ty})");
         }
     }
 }

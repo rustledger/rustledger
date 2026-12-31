@@ -159,7 +159,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-17 | Multi-currency inventory in CSV | O | padded per-currency slots | the inventory | #2222, §10 | none | yes |
 | Q-18 | `PIVOT BY` with `ORDER BY` / `LIMIT` | F | applied before the pivot | applied to the pivoted rows | #2219, §11 | `pivot_pipeline_order_test.rs` | yes |
 | Q-19 | A NULL `PIVOT BY` value | F | `TypeError` | a column of its own, first | #2440, §11 | `a_null_spread_value_is_the_first_column` | yes |
-| Q-20 | `sum()` over a boolean | O | `TRUE`, and typed `bool`: `sum(number > 0) > 1` is `operator "greater(bool, int)" not supported` | the count, typed `int`, so it compares with numbers | #2214, #3581, §12 | `sum_over_booleans_test.rs`, `test_function_type_resolves_as_beanquery` | yes |
+| Q-20 | `sum()` over a boolean | O | `TRUE`, and typed `bool`: `sum(number > 0) > 1` is `operator "greater(bool, int)" not supported` | the count, typed `int`, so it compares and adds with numbers (`sum(number > 0) + 1`, `add(bool, int)` there) | #2214, #3581, §12 | `sum_over_booleans_test.rs`, `test_function_type_resolves_as_beanquery` | yes |
 | Q-21 | `ORDER BY` on positions in unlisted currencies | F | by name length | alphabetical | #2445, §15 | `order_by_amounts.rs` | yes |
 | Q-22 | `MAX` across currencies | F | tuple fallback | `ORDER BY`'s last | #2447, §15 | `min_max_amounts_test.rs` | yes |
 | Q-23 | `PRINT` layout | O | beancount's printer | `rledger format`'s | #2426, §16 | `print_entry_stream.rs` | yes |
@@ -171,6 +171,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-29 | `HAVING` reading a column outside its aggregates (`HAVING sum(number) > number`, `HAVING count(*) > 0 AND account = 'Assets:B'`) | F | runs, reading the column off the last posting scanned, the same one for every group, even one `WHERE` dropped | the SELECT column's value for each group; a column that is no SELECT column is refused | #3573 | `test_having_column_outside_aggregates_must_be_a_select_column` | yes |
 | Q-30 | `HAVING` on an aggregate's alias (`count(*) AS cnt … HAVING cnt > 1`) | O | the alias is an unknown column | the aggregate's value for each group | #3573 | `test_having_alias_of_an_aggregate_still_runs` | yes |
 | Q-31 | A metadata value in `BETWEEN` (`entry_meta('n') BETWEEN 1 AND 10`) | F | refused: `operator "object BETWEEN int AND int" not supported` (its `_between` casts nothing, where its comparisons cast) | the metadata value cast to the other operands' type per row, as `x >= a AND x <= b` casts it; NULL where it does not convert | #3507 | `test_between_casts_metadata_unlike_bean_query` | yes |
+| Q-32 | `repr()` of a set, a metadata map, an entry, or a whole-number metadata value | O | a set in Python's hash order, which changes from run to run (`frozenset({'t2', 't1'})`); a map or an entry as the Python object, with the keys beancount adds (`{'filename': '...', 'lineno': 8, '__automatic__': True}`, `Transaction(meta=..., postings=[...])`); `Decimal('12')` for `n: 12`, which beancount parses as a decimal | a set sorted (`frozenset({'t1', 't2'})`); a map or an entry as `str()` gives it (Q-11); `12`, the integer rledger's parser reads (#3591). `repr(other_accounts)` is bean-query's sorted list, `['Income:Bonus', 'Income:Job']` | #3583, #3591 | `test_repr_of_sets_maps_and_entries_deviates_deliberately` | yes |
 
 ### Reports
 

@@ -527,6 +527,7 @@ fn function_completions() -> Vec<Completion> {
         function("TRIM(", "Trim whitespace"),
         function("SUBSTR(", "Substring"),
         function("COALESCE(", "First non-null"),
+        function("REPR(", "Python repr() of a value"),
         // Account functions
         function("PARENT(", "Parent account"),
         function("LEAF(", "Leaf component"),

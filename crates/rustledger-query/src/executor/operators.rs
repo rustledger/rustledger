@@ -94,7 +94,8 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
 /// Months and days together (`interval('1 month') + interval('1 day')`) are
 /// refused: bean-query gives `relativedelta(months=+1, days=+1)`, which an
 /// [`Interval`] of one count and one unit cannot hold (compatibility.md
-/// Q-37).
+/// Q-37). Stricter than bean-query until #3602 gives an interval separate
+/// month and day fields.
 fn interval_sum(a: &Interval, rhs: &Interval, negate: bool) -> Result<Value, QueryError> {
     use super::types::IntervalUnit;
     let overflow = || QueryError::Evaluation("interval count overflow".to_string());

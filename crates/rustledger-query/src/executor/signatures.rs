@@ -34,14 +34,21 @@ pub(super) enum Returns {
     /// result's. bean-query compiles it apart from the registry and refuses
     /// arguments of different types (`compiler.py`, `_function`).
     Uniform,
+    /// No result: rledger refuses a call matching this signature, though a
+    /// later one would take its arguments' [`bases`]. `avg(bool)`: a `bool`
+    /// is an `int`, but rledger's `avg` (bean-query has none) averages
+    /// numbers only and refuses a boolean.
+    Refused,
 }
 
 /// One signature of a function: its name (lower case), the types of its
 /// arguments, and the type of its result.
 ///
 /// An argument type is a type name, `any` for any type (bean-query's
-/// `types.Any`), or `*` for `count(*)`. A [`Returns::Uniform`] signature
-/// lists no arguments: it takes any number.
+/// `types.Any`), or `*` for `count(*)`. A last argument [`REPEATED`] says
+/// the one before it may be repeated: `joinstr(any, ...)` takes one or more
+/// arguments of any type. A [`Returns::Uniform`] signature lists no
+/// arguments: it takes any number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Signature {
     pub(super) name: &'static str,
@@ -49,11 +56,46 @@ pub(super) struct Signature {
     pub(super) returns: Returns,
 }
 
+/// The last argument type of a signature taking any number of the type
+/// before it ([`Signature`]).
+const REPEATED: &str = "...";
+
+impl Signature {
+    /// Whether this signature takes `count` arguments by its argument
+    /// types: a [`Returns::Uniform`] one, which lists none, takes none.
+    fn takes(&self, count: usize) -> bool {
+        match self.args {
+            [fixed @ .., last] if *last == REPEATED => count >= fixed.len(),
+            args => args.len() == count,
+        }
+    }
+
+    /// The type of the argument at `index`, `None` past the last argument
+    /// it takes.
+    fn arg(&self, index: usize) -> Option<&'static str> {
+        match self.args {
+            [fixed @ .., repeated, last] if *last == REPEATED => {
+                Some(fixed.get(index).copied().unwrap_or(repeated))
+            }
+            args => args.get(index).copied(),
+        }
+    }
+}
+
 const fn sig(name: &'static str, args: &'static [&'static str], ty: &'static str) -> Signature {
     Signature {
         name,
         args,
         returns: Returns::Type(ty),
+    }
+}
+
+/// A signature rledger refuses ([`Returns::Refused`]).
+const fn refused(name: &'static str, args: &'static [&'static str]) -> Signature {
+    Signature {
+        name,
+        args,
+        returns: Returns::Refused,
     }
 }
 
@@ -106,6 +148,10 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     // rledger: `count()` counts the rows, as `count(*)` does.
     sig("count", &[], "int"),
     sig("currency", &["amount"], "str"),
+    // rledger: of a position, its units' currency; of an inventory, the
+    // first held position's (#2821, compatibility.md Q-38).
+    sig("currency", &["position"], "str"),
+    sig("currency", &["inventory"], "str"),
     sig("currency_meta", &["str", "str"], "object"),
     sig("currency_meta", &["str"], "dict"),
     sig("date", &["object"], "date"),
@@ -120,6 +166,10 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("date_add", &["date", "relativedelta"], "date"),
     sig("date_bin", &["relativedelta", "date", "date"], "date"),
     sig("date_bin", &["str", "date", "date"], "date"),
+    // rledger: an integer stride is a count of days (#3599, Q-41), but not
+    // a boolean one.
+    refused("date_bin", &["bool", "date", "date"]),
+    sig("date_bin", &["int", "date", "date"], "date"),
     sig("date_diff", &["date", "date"], "int"),
     sig("date_part", &["str", "date"], "int"),
     sig("date_trunc", &["str", "date"], "date"),
@@ -153,6 +203,8 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     // rledger: of a whole-valued decimal count too.
     sig("interval", &["decimal", "str"], "relativedelta"),
     sig("joinstr", &["set"], "str"),
+    // rledger: one value or several, of any type, each NULL skipped (Q-40).
+    sig("joinstr", &["any", REPEATED], "str"),
     first_arg("last", &["any"]),
     sig("leaf", &["str"], "str"),
     sig("length", &["str"], "int"),
@@ -171,6 +223,10 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     // rledger: an integer stays one.
     sig("neg", &["int"], "int"),
     sig("number", &["amount"], "decimal"),
+    // rledger: of a position, its units' number; of an inventory, the total
+    // when it holds one currency (#2821, Q-38).
+    sig("number", &["position"], "decimal"),
+    sig("number", &["inventory"], "decimal"),
     sig("only", &["str", "inventory"], "amount"),
     sig("open_date", &["str"], "date"),
     sig("open_meta", &["str", "str"], "object"),
@@ -182,6 +238,10 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("possign", &["position", "str"], "position"),
     sig("possign", &["amount", "str"], "amount"),
     sig("possign", &["decimal", "str"], "decimal"),
+    // rledger: an integer, as a decimal (#944, Q-41); not a boolean, which
+    // the evaluator refuses though a `bool` is an `int`.
+    refused("possign", &["bool", "str"]),
+    sig("possign", &["int", "str"], "decimal"),
     sig("quarter", &["date"], "str"),
     sig("repr", &["any"], "str"),
     sig("root", &["str", "int"], "str"),
@@ -192,6 +252,10 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("round", &["decimal"], "decimal"),
     sig("safediv", &["decimal", "int"], "decimal"),
     sig("safediv", &["decimal", "decimal"], "decimal"),
+    // rledger: an integer dividend too (Q-41), but not a boolean one.
+    refused("safediv", &["bool", "any"]),
+    sig("safediv", &["int", "int"], "decimal"),
+    sig("safediv", &["int", "decimal"], "decimal"),
     sig("splitcomp", &["str", "str", "int"], "str"),
     sig("str", &["any"], "str"),
     sig("subst", &["str", "str", "str"], "str"),
@@ -226,6 +290,9 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("yearmonth", &["date"], "date"),
     // rledger's own functions, which bean-query does not have.
     sig("account_depth", &["str"], "int"),
+    // A boolean is refused, though a `bool` is an `int`: the evaluator
+    // averages numbers only.
+    refused("avg", &["bool"]),
     sig("avg", &["int"], "decimal"),
     sig("avg", &["decimal"], "decimal"),
     Signature {
@@ -374,15 +441,17 @@ pub(super) fn binary_operator_type(
 /// in the type's method resolution order.
 ///
 /// A `bool` is an `int` (Python's `bool` subclasses `int`); a `metadata`
-/// map (`entry.meta`, bean-query's `Metadata(dict)`) is a `dict`; `NULL`
-/// is only an `object`. A `set[str]` (`accounts`) is taken as a `set`:
+/// map (`entry.meta`, bean-query's `Metadata(dict)`) is a `dict`, and so
+/// is an `inventory` (beancount's `Inventory(dict)`), so `getitem(balance,
+/// 'USD')` matches `getitem(dict, str)` as there; `NULL` is only an
+/// `object`. A `set[str]` (`accounts`) is taken as a `set`:
 /// bean-query fails with an internal error on any function of one
 /// (`length(accounts)` raises `__mro__`), which leaves rledger nothing to
 /// follow there, and a set of strings is a set.
 fn bases(ty: &'static str) -> impl Iterator<Item = &'static str> + Clone {
     let parent = match ty {
         "bool" => Some("int"),
-        "metadata" => Some("dict"),
+        "metadata" | "inventory" => Some("dict"),
         "set[str]" => Some("set"),
         _ => None,
     };
@@ -401,7 +470,7 @@ fn result_type(signature: &Signature, args: &[Option<&'static str>]) -> Option<&
     match signature.returns {
         Returns::Type(ty) => Some(ty),
         Returns::Argument(index) => args.get(index).copied().flatten(),
-        Returns::Uniform => None,
+        Returns::Uniform | Returns::Refused => None,
     }
 }
 
@@ -436,7 +505,7 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
     }
     let overloads: Vec<&Signature> = overloads
         .into_iter()
-        .filter(|s| s.args.len() == args.len())
+        .filter(|s| s.takes(args.len()))
         .collect();
     if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>()
         && let Some(found) = first_match(&overloads, &known)
@@ -444,10 +513,12 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
         return result_type(found, args);
     }
     let fits = |s: &&&Signature| {
-        s.args
-            .iter()
-            .zip(args)
-            .all(|(declared, ty)| ty.is_none_or(|ty| bases(ty).any(|base| accepts(declared, base))))
+        args.iter().enumerate().all(|(i, ty)| {
+            ty.is_none_or(|ty| {
+                s.arg(i)
+                    .is_some_and(|declared| bases(ty).any(|base| accepts(declared, base)))
+            })
+        })
     };
     let fitting: Vec<&Signature> = overloads.iter().filter(fits).copied().collect();
     let candidates = if fitting.is_empty() {
@@ -466,8 +537,9 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
 /// argument types. `coalesce`, which bean-query compiles apart from the
 /// registry, takes any arguments here.
 ///
-/// `false` for a name [`FUNCTIONS`] does not have at all, and for an
-/// argument count none of its signatures takes.
+/// `false` for a name [`FUNCTIONS`] does not have at all, for an argument
+/// count none of its signatures takes, and when the signature found is one
+/// rledger refuses ([`Returns::Refused`], `avg(bool)`).
 pub(super) fn has_signature(name: &str, args: &[&'static str]) -> bool {
     let overloads: Vec<&Signature> = FUNCTIONS
         .iter()
@@ -481,26 +553,23 @@ pub(super) fn has_signature(name: &str, args: &[&'static str]) -> bool {
     }
     let overloads: Vec<&Signature> = overloads
         .into_iter()
-        .filter(|s| s.args.len() == args.len())
+        .filter(|s| s.takes(args.len()))
         .collect();
-    first_match(&overloads, args).is_some()
+    first_match(&overloads, args).is_some_and(|s| s.returns != Returns::Refused)
 }
 
 /// Whether rledger takes a call to `name` (any case) with `count`
-/// arguments: one of its signatures in [`FUNCTIONS`] has that many, or it is
-/// `coalesce` (any number), or `joinstr` of one or more, which rledger also
-/// takes of several values, joining them (the `JOINSTR` arm of
-/// `dispatch_function_on_values`). `false` for a name [`FUNCTIONS`] does not
-/// have.
+/// arguments: one of its signatures in [`FUNCTIONS`] takes that many
+/// (`coalesce` any number, `joinstr` one or more). `false` for a name
+/// [`FUNCTIONS`] does not have.
 ///
 /// `test_static_call_refusals_are_refused_by_the_evaluator` holds the
 /// evaluator to it: a call it says is not taken is refused there.
 pub(super) fn takes_argument_count(name: &str, count: usize) -> bool {
-    (name.eq_ignore_ascii_case("joinstr") && count > 0)
-        || FUNCTIONS.iter().any(|s| {
-            s.name.eq_ignore_ascii_case(name)
-                && (s.args.len() == count || matches!(s.returns, Returns::Uniform))
-        })
+    FUNCTIONS.iter().any(|s| {
+        s.name.eq_ignore_ascii_case(name)
+            && (s.takes(count) || matches!(s.returns, Returns::Uniform))
+    })
 }
 
 /// bean-query's error for a call to `name` with arguments of `args`' types
@@ -551,7 +620,7 @@ fn first_match<'s>(overloads: &[&'s Signature], args: &[&'static str]) -> Option
         let Some(first) = args
             .iter()
             .enumerate()
-            .map(|(i, ty)| match signature.args.get(i) {
+            .map(|(i, ty)| match signature.arg(i) {
                 Some(declared) => bases(ty).position(|base| accepts(declared, base)),
                 None => Some(0),
             })
@@ -573,7 +642,7 @@ fn first_match<'s>(overloads: &[&'s Signature], args: &[&'static str]) -> Option
 pub(super) fn returns_object(name: &str, arity: usize) -> bool {
     let mut overloads = FUNCTIONS
         .iter()
-        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.args.len() == arity)
+        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.takes(arity))
         .peekable();
     overloads.peek().is_some() && overloads.all(|s| s.returns == Returns::Type("object"))
 }
@@ -583,7 +652,7 @@ pub(super) fn returns_object(name: &str, arity: usize) -> bool {
 pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
     let mut overloads = FUNCTIONS
         .iter()
-        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.args.len() == arity)
+        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.takes(arity))
         .peekable();
     overloads.peek().is_some() && overloads.all(|s| s.returns == Returns::Argument(0))
 }
@@ -591,8 +660,8 @@ pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FUNCTIONS, OPERATORS, Returns, Signature, accepts, bases, binary_operator_type,
-        first_match, function_type, unary_operator_type,
+        FUNCTIONS, OPERATORS, REPEATED, Returns, Signature, accepts, bases, binary_operator_type,
+        first_match, function_type, has_signature, takes_argument_count, unary_operator_type,
     };
     use std::collections::BTreeSet;
 
@@ -661,6 +730,7 @@ mod tests {
             Returns::Type(ty) => ty.to_string(),
             Returns::Argument(index) => format!("${}", index + 1),
             Returns::Uniform => "uniform".to_string(),
+            Returns::Refused => "refused".to_string(),
         }
     }
 
@@ -773,10 +843,72 @@ mod tests {
             ("coalesce", &[Some("object"), Some("int")], None),
             ("today", &[], Some("date")),
             ("nonexistent", &[Some("str")], None),
+            // An inventory is a dict, as beancount's `Inventory` is (#3606).
+            ("getitem", &[Some("inventory"), Some("str")], Some("object")),
+            (
+                "get",
+                &[Some("inventory"), Some("str"), Some("int")],
+                Some("object"),
+            ),
+            // rledger's extensions (#3606).
+            ("currency", &[Some("position")], Some("str")),
+            ("number", &[Some("inventory")], Some("decimal")),
+            ("joinstr", &[Some("set")], Some("str")),
+            (
+                "joinstr",
+                &[Some("str"), Some("int"), Some("date")],
+                Some("str"),
+            ),
+            ("joinstr", &[None, None], Some("str")),
+            ("safediv", &[Some("int"), Some("int")], Some("decimal")),
+            ("possign", &[Some("int"), Some("str")], Some("decimal")),
+            (
+                "date_bin",
+                &[Some("int"), Some("date"), Some("date")],
+                Some("date"),
+            ),
+            // Refused by rledger though a bool is an int.
+            ("avg", &[Some("bool")], None),
+            ("avg", &[Some("int")], Some("decimal")),
         ];
         for (name, args, expected) in cases {
             assert_eq!(function_type(name, args), *expected, "{name}({args:?})");
         }
+    }
+
+    /// What `has_signature` and `takes_argument_count` take of a repeated
+    /// argument (`joinstr`) and a refused signature (`avg(bool)`), #3606.
+    #[test]
+    fn test_has_signature_of_repeated_and_refused_signatures() {
+        let cases: &[(&str, &[&'static str], bool)] = &[
+            ("joinstr", &[], false),
+            ("joinstr", &["set"], true),
+            ("joinstr", &["str"], true),
+            ("joinstr", &["str", "int", "date", "amount", "set"], true),
+            ("avg", &["bool"], false),
+            ("avg", &["int"], true),
+            ("avg", &["decimal"], true),
+            ("getitem", &["inventory", "str"], true),
+            ("getitem", &["inventory", "int"], false),
+            ("number", &["int"], false),
+            ("number", &["decimal"], false),
+            ("number", &["position"], true),
+            ("value", &["amount"], false),
+            ("only", &["str", "amount"], false),
+            ("only", &["str", "position"], false),
+            ("findfirst", &["str", "str"], false),
+            ("maxwidth", &["str", "decimal"], false),
+            ("date", &["decimal", "int", "int"], false),
+            ("commodity_meta", &["str", "int"], false),
+            ("getprice", &["str", "str", "str"], false),
+        ];
+        for (name, args, expected) in cases {
+            assert_eq!(has_signature(name, args), *expected, "{name}{args:?}");
+        }
+        assert!(!takes_argument_count("joinstr", 0));
+        assert!(takes_argument_count("joinstr", 7));
+        assert!(takes_argument_count("coalesce", 4));
+        assert!(!takes_argument_count("length", 2));
     }
 
     /// The drift guard of #3583: every arithmetic operator signature
@@ -894,10 +1026,10 @@ mod tests {
     ) -> Option<&'s Signature> {
         let Some((ty, rest)) = args.split_first() else {
             return overloads.iter().copied().find(|s| {
-                s.args
+                combination
                     .iter()
-                    .zip(combination.iter())
-                    .all(|(declared, ty)| accepts(declared, ty))
+                    .enumerate()
+                    .all(|(i, ty)| s.arg(i).is_some_and(|declared| accepts(declared, ty)))
             });
         };
         for base in bases(ty) {
@@ -919,7 +1051,7 @@ mod tests {
     fn test_first_match_agrees_with_the_product_walk() {
         let mut types: BTreeSet<&'static str> = ["NULL", "object", "*", "set[str]"].into();
         for signature in FUNCTIONS.iter().chain(OPERATORS) {
-            types.extend(signature.args.iter().copied());
+            types.extend(signature.args.iter().copied().filter(|ty| *ty != REPEATED));
             if let Returns::Type(ty) = signature.returns {
                 types.insert(ty);
             }
@@ -935,7 +1067,7 @@ mod tests {
                 for arity in 1..=3 {
                     let overloads: Vec<&Signature> = registry
                         .iter()
-                        .filter(|s| s.name == name && s.args.len() == arity)
+                        .filter(|s| s.name == name && s.takes(arity))
                         .collect();
                     if overloads.is_empty() {
                         continue;

@@ -117,20 +117,29 @@ fn summing_numbers_is_unchanged() {
 
 /// `AVG` over a boolean still refuses, which is what bean-query does
 /// (`CompilationError: no function matches "avg(bool)"`). Agreeing by
-/// rejecting is still agreeing, and widening SUM must not widen AVG.
+/// rejecting is still agreeing, and widening SUM must not widen AVG. It is
+/// refused before any row is read, in bean-query's words, by `FUNCTIONS`'
+/// `avg(bool)` entry, which makes the table agree with the evaluator's own
+/// refusal (#3606); even with no row (`WHERE FALSE`).
 #[test]
 fn avg_over_a_boolean_still_refuses() {
     let dirs = two_transactions();
-    let query = parse("SELECT avg(number > 0) FROM #postings").expect("query should parse");
-    let mut executor = Executor::new(&dirs);
-    let err = executor
-        .execute(&query)
-        .expect_err("AVG over a boolean must stay an error");
-    let text = err.to_string();
-    assert!(
-        text.contains("AVG"),
-        "the error should name AVG, got {text:?}",
-    );
+    for query in [
+        "SELECT avg(number > 0) FROM #postings",
+        "SELECT avg(number > 0) FROM #postings WHERE FALSE",
+        "SELECT avg(TRUE)",
+    ] {
+        let parsed = parse(query).expect("query should parse");
+        let mut executor = Executor::new(&dirs);
+        let err = executor
+            .execute(&parsed)
+            .expect_err("AVG over a boolean must stay an error");
+        assert_eq!(
+            err.to_string(),
+            r#"no function matches "avg(bool)" name and argument types"#,
+            "{query}"
+        );
+    }
 }
 
 /// The no-`FROM` form, which is the OTHER copy of the accumulator. Both must

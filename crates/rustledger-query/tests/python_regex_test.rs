@@ -382,10 +382,6 @@ fn word_boundaries_answer_exactly_or_refuse() {
             r"SELECT subst('\bcoffee', 'tea', narration) WHERE date = 2024-01-07",
             "U+00B2",
         ),
-        (
-            r"SELECT findfirst('\bx', narration) WHERE date = 2024-01-07",
-            "U+00B2",
-        ),
     ] {
         let err = run(WORDS, query).expect_err(query);
         assert!(

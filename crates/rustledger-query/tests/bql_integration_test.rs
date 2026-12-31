@@ -11315,8 +11315,12 @@ fn test_null_comparison_excludes_rows() {
 #[test]
 fn test_safediv_accepts_mixed_int_and_decimal() {
     let directives = make_test_directives();
-    // beanquery accepts safediv with int↔decimal operands and returns a decimal;
-    // mixed operands used to be rejected with a type error.
+    // beanquery accepts safediv(decimal, int) and safediv(decimal, decimal)
+    // only, and returns a decimal; it refuses an integer dividend
+    // (`no function matches "safediv(int, decimal)"`). rledger takes one too,
+    // safediv(int, int) and safediv(int, decimal), an extension
+    // (compatibility.md Q-41). Mixed operands used to be rejected with a type
+    // error.
     // Assert on the numeric value directly — Decimal equality ignores scale, so
     // this isn't sensitive to 2.5 vs 2.50 rendering.
     for q in ["safediv(10.0, 4)", "safediv(10, 4.0)"] {

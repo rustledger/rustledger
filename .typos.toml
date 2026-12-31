@@ -62,4 +62,7 @@ extend-exclude = [
   # Vendored byte for byte from pta-standards (British spelling); the table
   # generator checks its hash, so it is not edited here.
   "crates/rustledger-parser/grammar/beancount.y",
+  # Fuzzer-found inputs, kept byte for byte with their fix: mutated text
+  # whose fragments read as misspellings (`dECT`).
+  "crates/*/fuzz/regressions/*/timeout-*",
 ]

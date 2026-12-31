@@ -883,11 +883,14 @@ jobs:
           # (file, query) pair that matched on main now fails — i.e. a BQL
           # regression. This is what blocks a JOURNAL-style drop from merging.
           # Nightly sweeps the WHOLE eligible corpus; PRs keep a budget.
-          # Same split as the fuzz workflow, for the same reason: the BQL step
-          # runs ~17 file×query pairs per second, so a full sweep costs about
-          # eleven minutes — free on a schedule, not free on every PR. A
-          # divergence that only a rarely-selected file exposes is then found
-          # within a day instead of never.
+          # Same split as the fuzz workflow, for the same reason: a full sweep
+          # is ~700 files × every corpus query (51 at the end of 2026, ~35,500
+          # pairs), free on a schedule, not free on every PR. A divergence
+          # that only a rarely-selected file exposes is then found within a
+          # day instead of never. bean-query runs once per FILE, not per pair
+          # (`--oracle-mode batched`, scripts/compat-bql-oracle.py): starting
+          # it per pair cost ~0.3 s of CPU each, and took this step from ~12 to
+          # 25-36 minutes as the corpus grew from 19 to 51 queries.
           if [ "${{ github.event_name }}" = "schedule" ]; then
             MAX_FILES=100000   # effectively uncapped; the corpus is ~673
           else

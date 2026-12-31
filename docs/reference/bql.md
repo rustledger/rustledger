@@ -856,10 +856,14 @@ days, held apart. Months past eleven fold into years (`interval('13 months')`
 is 1 year and 1 month), a week is seven days and a quarter three months, and
 nothing else folds, so `1 month` and `30 days` are different intervals, and
 so are `1 year -1 month` and `11 months`; `GROUP BY` and `DISTINCT` keep them
-apart, as bean-query does. An interval prints its non-zero fields, `1 day`,
-`-2 months` or `1 year 1 month 1 day`, in a cell and in `str()`, where
-bean-query prints `relativedelta(years=+1, months=+1, days=+1)`; `repr()`
-gives that form (Q-34). In JSON it is `{"years": 1, "months": 1, "days": 1}`.
+apart, as bean-query does. An interval prints its non-zero fields, largest
+first, `1 day`, `-2 months` or `1 year 1 month 1 day`, in a cell and in
+`str()`, where bean-query prints `relativedelta(years=+1, months=+1,
+days=+1)`; `repr()` gives that form (Q-34). The fields are the ones the
+`relativedelta` holds, so a quarter prints as its months, a week as its days
+and twelve months or more as years: `interval(3, 'quarter')` is `9 months`,
+`interval('2 weeks')` is `14 days`, `interval('13 months')` is `1 year 1
+month`. In JSON it is `{"years": 1, "months": 1, "days": 1}`.
 
 Two intervals add and subtract field by field: `interval('1 day') +
 interval('2 days')` is `3 days`, `interval('1 year') + interval('1 month')`
@@ -898,7 +902,10 @@ month'`, and rledger's `'month'` or `'2 quarters'`), or a number of days.
   stride does: `date_bin(interval('1 month') + interval('1 day'),
   2024-03-15, 2024-01-01)` is `2024-03-03`. One whose step stops advancing
   (`1 month -29 days` takes 2024-01-31 to itself) is an error, where
-  bean-query's loop never ends (Q-36).
+  bean-query's loop never ends (Q-36). Such a stride is stepped at most
+  100,000 times from the origin; a bin further away is an error (`stride ...
+  takes more than 100000 steps`), where bean-query has no limit. 100,000
+  strides of `1 month 1 day` are more than 8,000 years.
 - A negative stride (one whose first step does not move past the origin) is
   `NULL`, as in bean-query; a zero stride is an error.
 

@@ -329,3 +329,67 @@ fn test_interval_operators_bean_query_lacks_are_refused() {
         assert!(err.contains(expected), "{query}: {err}");
     }
 }
+
+/// The date `k` strides of `stride` from `origin`, each a `relativedelta`
+/// addition, as `date_bin` steps them.
+fn stepped(stride: rustledger_query::Interval, origin: &str, k: u32) -> String {
+    let mut date: rustledger_core::NaiveDate = origin.parse().expect("a date");
+    for _ in 0..k {
+        date = stride.add_to_date(date).expect("in range");
+    }
+    date.to_string()
+}
+
+/// A stride of months and days is stepped at most 100,000 times from the
+/// origin (compatibility.md Q-36): bean-query has no limit, but an untrusted
+/// query (the LSP, WASM) must not be able to spend millions of steps on one
+/// row. The bin exactly 100,000 strides out is answered; one stride further
+/// is an error naming the limit, forwards and backwards. Pinned on the
+/// exact step count so the cap cannot silently go or move.
+#[test]
+fn test_date_bin_stride_of_months_and_days_is_capped_at_100000_steps() {
+    // `1 month -27 days` moves one to four days a step: 100,000 steps from
+    // 1000-01-01 stay well inside the calendar.
+    let stride_sql = "interval('1 month') + interval('-27 days')";
+    let stride = rustledger_query::Interval::new(0, 1, -27).expect("a small interval");
+    let origin = "1000-01-01";
+
+    let at_cap = stepped(stride, origin, 100_000);
+    assert_eq!(
+        first(&format!(
+            "SELECT date_bin({stride_sql}, {at_cap}, {origin})"
+        ))
+        .as_deref(),
+        Ok(at_cap.as_str())
+    );
+    let past_cap = stepped(stride, origin, 100_001);
+    let err = first(&format!(
+        "SELECT date_bin({stride_sql}, {past_cap}, {origin})"
+    ))
+    .unwrap_err();
+    assert!(
+        err.contains("takes more than 100000 steps"),
+        "{past_cap}: {err}"
+    );
+
+    // Backwards from the far end, the same count.
+    let back = stride.checked_neg().expect("negatable");
+    let far = "2000-01-01";
+    let back_at_cap = stepped(back, far, 100_000);
+    assert_eq!(
+        first(&format!(
+            "SELECT date_bin({stride_sql}, {back_at_cap}, {far})"
+        ))
+        .as_deref(),
+        Ok(back_at_cap.as_str())
+    );
+    let back_past_cap = stepped(back, far, 100_001);
+    let err = first(&format!(
+        "SELECT date_bin({stride_sql}, {back_past_cap}, {far})"
+    ))
+    .unwrap_err();
+    assert!(
+        err.contains("takes more than 100000 steps"),
+        "{back_past_cap}: {err}"
+    );
+}

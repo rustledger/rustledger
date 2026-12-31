@@ -502,12 +502,22 @@ impl Executor<'_> {
     }
 }
 
+/// The most strides [`mixed_stride_bin`] steps from the origin, forwards or
+/// back, before it gives up with an error. bean-query has no limit (it just
+/// takes the time); here a query can come from an untrusted editor buffer
+/// (the LSP) or web page (WASM), and a stride of a few days stepped across
+/// the calendar would otherwise take millions of steps per row
+/// (compatibility.md Q-36). 100,000 strides of `1 month 1 day` are more
+/// than 8,000 years.
+const MIXED_STRIDE_MAX_STEPS: u32 = 100_000;
+
 /// `DATE_BIN` for a stride of months and days together
 /// (`interval('1 month') + interval('1 day')`), which steps forward from
 /// `origin`: bean-query's loops, a `relativedelta` addition at a time
 /// (months first, clamped, then days). There is no closed form, the days
-/// shifting the day of the month at every step; each step moves at least
-/// a day, so the loop is bounded by the calendar's length.
+/// shifting the day of the month at every step, so the steps are capped at
+/// [`MIXED_STRIDE_MAX_STEPS`]: a bin further from the origin than that is
+/// an error, where bean-query steps on.
 ///
 /// The boundary is Q-36's, as in [`month_stride_bin`]: forwards, a source
 /// on a step starts that bin. A stride whose step stops advancing
@@ -524,9 +534,18 @@ fn mixed_stride_bin(
     let stalled = |at: NaiveDate| {
         QueryError::Evaluation(format!("DATE_BIN: stride {stride} does not move past {at}"))
     };
-    if source >= origin {
-        let mut bin = origin;
-        loop {
+    let too_far = || {
+        QueryError::Evaluation(format!(
+            "DATE_BIN: stride {stride} takes more than {MIXED_STRIDE_MAX_STEPS} steps \
+             from {origin} to {source}"
+        ))
+    };
+    let back = stride.checked_neg().ok_or_else(out_of_range)?;
+    let forwards = source >= origin;
+    let mut bin = origin;
+    // `steps` strides taken so far: `bin` is that many from the origin.
+    for steps in 0..=MIXED_STRIDE_MAX_STEPS {
+        if forwards {
             let next = stride.add_to_date(bin).ok_or_else(out_of_range)?;
             if next <= bin {
                 return Err(stalled(bin));
@@ -534,21 +553,25 @@ fn mixed_stride_bin(
             if next > source {
                 return Ok(bin);
             }
+            if steps == MIXED_STRIDE_MAX_STEPS {
+                break;
+            }
             bin = next;
+        } else {
+            if steps == MIXED_STRIDE_MAX_STEPS {
+                break;
+            }
+            let previous = back.add_to_date(bin).ok_or_else(out_of_range)?;
+            if previous >= bin {
+                return Err(stalled(bin));
+            }
+            if previous <= source {
+                return Ok(previous);
+            }
+            bin = previous;
         }
     }
-    let back = stride.checked_neg().ok_or_else(out_of_range)?;
-    let mut bin = origin;
-    loop {
-        let previous = back.add_to_date(bin).ok_or_else(out_of_range)?;
-        if previous >= bin {
-            return Err(stalled(bin));
-        }
-        if previous <= source {
-            return Ok(previous);
-        }
-        bin = previous;
-    }
+    Err(too_far())
 }
 
 /// A `DATE_BIN` stride string read as bean-query's `date_bin(str, ...)`

@@ -40,6 +40,7 @@ import time
 
 START = time.monotonic()
 
+import contextlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import sys  # noqa: E402
@@ -60,10 +61,9 @@ _STREAMS = [sys.stdout, sys.stderr]
 
 def _flush() -> None:
     for stream in _STREAMS:
-        try:
+        # A stream already closed or broken has nothing left to flush.
+        with contextlib.suppress(OSError, ValueError):
             stream.flush()
-        except Exception:
-            pass
 
 
 def _redirect(out_path: str, err_path: str, append: bool) -> None:
@@ -71,7 +71,7 @@ def _redirect(out_path: str, err_path: str, append: bool) -> None:
     _flush()
     flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
     for fd, path in ((1, out_path), (2, err_path)):
-        target = os.open(path, flags, 0o644)
+        target = os.open(path, flags, 0o600)
         os.dup2(target, fd)
         os.close(target)
 
@@ -145,7 +145,8 @@ def main() -> int:
         # `interactive` is `sys.stdin.isatty() and not query`: always False with
         # a query. runinit=True, numberify=False, errors=not no_errors=True.
         shell = bqshell.BQLShell(source, output, False, True, "text", False, True)
-    except BaseException as exc:  # noqa: BLE001 - mirrors the interpreter's exit
+    # Whatever escapes, as the interpreter would see it escape `main`.
+    except (Exception, SystemExit, KeyboardInterrupt) as exc:
         load_rc = _exit_code(exc)
     _flush()
     load_elapsed = time.monotonic() - START
@@ -175,7 +176,7 @@ def main() -> int:
                 try:
                     shell.onecmd(job["query"])
                     code = 0
-                except BaseException as exc:  # noqa: BLE001
+                except (Exception, SystemExit, KeyboardInterrupt) as exc:
                     code = _exit_code(exc)
             finally:
                 _flush()

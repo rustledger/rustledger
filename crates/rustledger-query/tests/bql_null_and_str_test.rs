@@ -235,3 +235,52 @@ fn test_getitem_null_container_wins_over_the_default() {
         [Value::Null]
     );
 }
+
+/// `joinstr()` joins with a bare `,`, as bean-query's `','.join(values)`
+/// does (#3598): `a,b`, and `''` for an empty set. A set's elements are
+/// sorted, as its cell is (bean-query's follow the set's hash order, which
+/// changes from run to run); a list joins in its own order. `str()` of a set
+/// keeps its `a, b` (Q-11).
+#[test]
+fn test_joinstr_joins_with_a_bare_comma() {
+    let parsed = rustledger_parser::parse(
+        "2024-01-01 open Assets:Cash USD,EUR
+2024-01-01 open Income:Job
+2024-01-01 open Income:Bonus
+2024-01-02 * \"pay\" #b #a ^l2 ^l1
+  Assets:Cash   10 USD
+  Income:Job   -4 USD
+  Income:Bonus
+2024-01-03 * \"plain\"
+  Assets:Cash   1 USD
+  Income:Job
+",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let directives: Vec<Directive> = parsed.directives.iter().map(|d| (**d).clone()).collect();
+    let mut executor = Executor::new(&directives);
+    let mut run = |bql: &str| {
+        executor
+            .execute(&parse(bql).unwrap_or_else(|e| panic!("{bql:?}: {e}")))
+            .unwrap_or_else(|e| panic!("{bql:?}: {e}"))
+            .rows
+    };
+    let rows = run(
+        "SELECT joinstr(tags), joinstr(links), joinstr(other_accounts), str(tags) \
+         WHERE account = 'Assets:Cash'",
+    );
+    assert_eq!(
+        rows[0],
+        [
+            s("a,b"),
+            s("l1,l2"),
+            s("Income:Bonus,Income:Job"),
+            s("a, b")
+        ]
+    );
+    assert_eq!(rows[1], [s(""), s(""), s("Income:Job"), s("")]);
+    let rows = run("SELECT joinstr(accounts) FROM #transactions");
+    assert_eq!(rows[0], [s("Assets:Cash,Income:Bonus,Income:Job")]);
+    let rows = run("SELECT joinstr(open.currencies) FROM #accounts WHERE account = 'Assets:Cash'");
+    assert_eq!(rows[0], [s("EUR,USD")]);
+}

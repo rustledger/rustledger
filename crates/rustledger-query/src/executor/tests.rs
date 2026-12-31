@@ -1225,7 +1225,7 @@ fn test_string_functions_extended() {
     // Test JOINSTR
     let query = parse("SELECT joinstr('hello', 'world')").unwrap();
     let result = executor.execute(&query).unwrap();
-    assert_eq!(result.rows[0][0], Value::String("hello, world".to_string()));
+    assert_eq!(result.rows[0][0], Value::String("hello,world".to_string()));
 
     // Test MAXWIDTH - no truncation needed
     let query = parse("SELECT maxwidth('hello', 10)").unwrap();
@@ -1242,7 +1242,7 @@ fn test_string_functions_extended() {
     // the dual-eval collapse must preserve from the former lazy `eval_joinstr`.
     let query = parse("SELECT joinstr('a', NULL, 'b')").unwrap();
     let result = executor.execute(&query).unwrap();
-    assert_eq!(result.rows[0][0], Value::String("a, b".to_string()));
+    assert_eq!(result.rows[0][0], Value::String("a,b".to_string()));
 }
 
 #[test]

@@ -249,8 +249,10 @@ impl Executor<'_> {
             // Deliberately NOT Python's repr for the rest: bean-query writes
             // `frozenset({'t1'})`, a metadata `dict` or a `Transaction(...)`
             // dump, which name Python types rather than ledger values. They
-            // render as their cells do here, `t1, t2` and `{key: value}`
-            // (#2822).
+            // render as ledger text here, `t1, t2` and `{key: value}`
+            // (#2822). A set's `, ` is no longer any cell's separator (a CSV
+            // cell joins with `,` and a text cell with two spaces since
+            // #3598); bean-query offers no ledger form to match.
             Value::StringSet(_)
             | Value::Set(_)
             | Value::Metadata(_)

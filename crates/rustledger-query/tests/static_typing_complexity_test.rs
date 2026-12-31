@@ -8,7 +8,8 @@
 //! comparisons that no signature takes cost `2^k`: the fuzzer's
 //! `fuzz_query_execute` inputs under `fuzz/regressions/` (an unknown
 //! function of some forty comparisons) never finished, where before #3588
-//! they failed at once with `no function matches`. Each node's type was
+//! they failed at once with `no function matches` (now naming the
+//! arguments' types, as bean-query does). Each node's type was
 //! also recomputed from its operands at every ancestor, so a chain of N
 //! operations cost N^2.
 //!
@@ -90,8 +91,9 @@ fn assert_linear(n: usize, query: impl Fn(usize) -> String, expected: &str, shap
     );
 }
 
-/// The fuzzer's inputs that hung execute to their error, as they did
-/// before #3588: the function is unknown.
+/// The fuzzer's inputs that hung execute to their error: the function is
+/// unknown, which bean-query words `no function matches "dect(int, bool,
+/// ...)" name and argument types`.
 #[test]
 fn test_typing_fuzz_regressions_finish() {
     let directives = ledger();
@@ -105,7 +107,7 @@ fn test_typing_fuzz_regressions_finish() {
         let input = std::fs::read_to_string(&path).expect("utf-8 input");
         let error = error_of(&directives, &input);
         assert!(
-            error.contains(r#"no function matches "DECT""#),
+            error.contains(r#"no function matches "dect("#),
             "{}: {error}",
             path.display()
         );
@@ -129,9 +131,8 @@ fn test_typing_call_of_many_comparisons_is_linear() {
         "no function matches",
         "an unknown call of comparisons",
     );
-    // A known function no signature of which takes them (bean-query: `no
-    // function matches "length(bool, ...)"`), refused when it runs, as
-    // before #3588.
+    // A known function no signature of which takes that many arguments,
+    // refused before any row is read, as bean-query refuses it.
     let known = |n: usize| {
         let args = vec!["1 = 1"; n].join(", ");
         format!("SELECT length({args}) - 1 = 'x'")
@@ -139,7 +140,7 @@ fn test_typing_call_of_many_comparisons_is_linear() {
     assert_linear(
         12,
         known,
-        "invalid arguments for function LENGTH: expected 1 argument(s), got",
+        r#"no function matches "length(bool, bool, "#,
         "a known call of comparisons",
     );
 }

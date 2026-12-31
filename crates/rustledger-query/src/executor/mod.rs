@@ -1331,8 +1331,9 @@ impl<'a> Executor<'a> {
     /// Returns [`QueryError`] in the following cases:
     ///
     /// - [`QueryError::UnknownColumn`] - A referenced column name doesn't exist
-    /// - [`QueryError::UnknownFunction`] - An unknown function is called
-    /// - [`QueryError::InvalidArguments`] - Function called with wrong arguments
+    /// - [`QueryError::UnknownFunction`] - A function call matches no signature: an
+    ///   unknown name, or arguments of a number or types the function does not take
+    /// - [`QueryError::InvalidArguments`] - Function called with arguments it cannot use
     /// - [`QueryError::Type`] - Type mismatch in expression (e.g., comparing string to number)
     /// - [`QueryError::Aggregation`] - Error in aggregate function (SUM, COUNT, etc.)
     /// - [`QueryError::Evaluation`] - General expression evaluation error
@@ -2061,9 +2062,9 @@ impl<'a> Executor<'a> {
         match name {
             // Metadata functions read the row's `PostingContext`, so they stay
             // on the lazy path rather than routing through the value registry.
-            "META" | "ENTRY_META" | "ANY_META" | "POSTING_META" => {
-                self.eval_meta_function(name, func, ctx)
-            }
+            "META" | "ENTRY_META" | "ANY_META" | "POSTING_META" => self
+                .eval_meta_function(name, func, ctx)
+                .map_err(|error| self.signature_refusal_on_row(func, ctx, error)),
             // COALESCE short-circuits on its raw argument expressions and must
             // NOT pre-evaluate every argument, so it stays on the lazy path.
             "COALESCE" => self.eval_coalesce(func, ctx),
@@ -2109,17 +2110,16 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|a| self.evaluate_expr(a, ctx))
                     .collect::<Result<Vec<_>, _>>()?;
-                if args.len() != 1 {
-                    return Err(QueryError::InvalidArguments(
-                        "HAS_ACCOUNT".to_string(),
-                        "expected 1 argument".to_string(),
-                    ));
-                }
-                let Value::String(pattern) = &args[0] else {
-                    return match &args[0] {
+                let [arg] = args.as_slice() else {
+                    return Err(Self::no_function_matches(name, &args));
+                };
+                let Value::String(pattern) = arg else {
+                    return match arg {
                         Value::Null => Ok(Value::Null),
-                        _ => Err(QueryError::Type(
-                            "HAS_ACCOUNT expects a string pattern".to_string(),
+                        _ => Err(Self::signature_refusal(
+                            name,
+                            &args,
+                            QueryError::Type("HAS_ACCOUNT expects a string pattern".to_string()),
                         )),
                     };
                 };
@@ -2160,7 +2160,95 @@ impl<'a> Executor<'a> {
     }
 
     /// Evaluate a function with pre-evaluated arguments (for subquery context).
+    ///
+    /// # Errors
+    ///
+    /// A call the function refuses ([`QueryError::UnknownFunction`],
+    /// [`QueryError::InvalidArguments`] or [`QueryError::Type`]) whose
+    /// arguments' types match none of its signatures
+    /// ([`signatures::has_signature`]) is refused as bean-query refuses it,
+    /// `no function matches "length(int)" name and argument types`
+    /// ([`signatures::no_function_matches`]): an unknown name, a wrong
+    /// argument count, an argument of a type the function does not take.
+    /// bean-query refuses these before any row is read; the static check
+    /// ([`evaluation::check_static_types`]) does so for an unknown name, a
+    /// wrong argument count and an aggregate, and the rest are refused here,
+    /// naming each argument's type as its value gives it
+    /// ([`Value::type_name`], `nonetype` for NULL), so a metadata value or a
+    /// structured one (`entry`) is named by what it holds, where bean-query
+    /// says `object` or `transaction`. A refusal of a call whose types do
+    /// match (`interval(1, 'fortnight')`, `date_add(date, 0.5)`), or a type
+    /// error on a NULL argument, keeps its own message.
     fn evaluate_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
+        self.dispatch_function_on_values(name, args)
+            .map_err(|error| Self::signature_refusal(name, args, error))
+    }
+
+    /// `error`, a function's refusal of a call to `name` on `args`, as
+    /// bean-query words it when the arguments' types match none of the
+    /// function's signatures ([`Self::no_function_matches`]); any other
+    /// error as it is. See [`Self::evaluate_function_on_values`].
+    ///
+    /// A type error on a NULL argument keeps its own words (`CONVERT: second
+    /// argument evaluated to NULL`): the NULL's type is not known here, so
+    /// naming it `nonetype` would be a guess where bean-query names the type
+    /// of the column or expression it came from.
+    fn signature_refusal(name: &str, args: &[Value], error: QueryError) -> QueryError {
+        let refusal = match error {
+            QueryError::UnknownFunction(_) | QueryError::InvalidArguments(..) => true,
+            QueryError::Type(_) => !args.iter().any(|arg| matches!(arg, Value::Null)),
+            _ => false,
+        };
+        if refusal && !signatures::has_signature(name, &Self::argument_types(args)) {
+            Self::no_function_matches(name, args)
+        } else {
+            error
+        }
+    }
+
+    /// [`Self::signature_refusal`] of `error`, a refusal of `func` on a row
+    /// by a function that reads its arguments itself (`meta`,
+    /// `has_account`): its arguments are evaluated on `ctx` to name their
+    /// types, and the error is kept as it is if one of them fails.
+    fn signature_refusal_on_row(
+        &self,
+        func: &FunctionCall,
+        ctx: &PostingContext,
+        error: QueryError,
+    ) -> QueryError {
+        match func
+            .args
+            .iter()
+            .map(|arg| self.evaluate_expr(arg, ctx))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(args) => Self::signature_refusal(&func.name, &args, error),
+            Err(_) => error,
+        }
+    }
+
+    /// The types of `args` as [`signatures`] names them: each value's
+    /// [`Value::type_name`], and `NULL` for a NULL.
+    fn argument_types(args: &[Value]) -> smallvec::SmallVec<[&'static str; 3]> {
+        args.iter()
+            .map(|arg| match arg {
+                Value::Null => "NULL",
+                arg => arg.type_name(),
+            })
+            .collect()
+    }
+
+    /// bean-query's refusal of a call to `name` on `args`, which matches no
+    /// signature of it: `no function matches "has_account(int, int)" name
+    /// and argument types`, each argument named as
+    /// [`Self::evaluate_function_on_values`] names it.
+    fn no_function_matches(name: &str, args: &[Value]) -> QueryError {
+        signatures::no_function_matches(name, Self::argument_types(args))
+    }
+
+    /// [`Self::evaluate_function_on_values`], each function's own refusals
+    /// as it words them.
+    fn dispatch_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
         let upper = UpperName::new(name);
         let name_upper = upper.as_str();
         if Self::is_null_in_null_out(name_upper, args.len())
@@ -3281,7 +3369,9 @@ impl<'a> Executor<'a> {
                 }
             }
             "JOINSTR" => {
-                // Mirror the former lazy `eval_joinstr`: require >=1 argument,
+                // Mirror the former lazy `eval_joinstr`: require >=1 argument
+                // (any number of them, which `FUNCTIONS` cannot list, so
+                // `signatures::takes_argument_count` names `joinstr` itself),
                 // SKIP nulls, and stringify every other non-String/Set arg via
                 // `value_to_string`. The parts join with a bare `,`, as
                 // bean-query's `','.join(values)` does (#3598): `a,b`. A set's

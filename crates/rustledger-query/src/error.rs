@@ -50,10 +50,19 @@ pub enum QueryError {
     /// Unknown column name.
     #[error("column '{0}' not found")]
     UnknownColumn(String),
-    /// Unknown function name.
-    #[error("no function matches \"{0}\"")]
+    /// A function call that matches no signature: an unknown name, or a
+    /// known one with arguments of a number or types it does not take.
+    ///
+    /// Holds the call as bean-query names it, the function's name
+    /// lower-cased and its arguments' types: `length(bool, bool)`, `sum(*)`.
+    /// Bean-query message: `no function matches "length(bool, bool)" name
+    /// and argument types`. Same wording reused for upstream parity.
+    #[error("no function matches \"{0}\" name and argument types")]
     UnknownFunction(String),
-    /// Invalid function arguments.
+    /// Invalid function arguments that are not refused as a call matching
+    /// no signature ([`Self::UnknownFunction`]): a value of a type the
+    /// function takes but cannot use (`interval(1, 'fortnight')`), or a
+    /// wrong argument count of a window function, an rledger extension.
     #[error("invalid arguments for function {0}: {1}")]
     InvalidArguments(String, String),
     /// Aggregation error.

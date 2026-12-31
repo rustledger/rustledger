@@ -134,8 +134,12 @@ fn getitem_arity() {
         rows("SELECT getitem(entry.meta, 'missing') LIMIT 1"),
         vec![vec![Value::Null]]
     );
+    // As bean-query 0.2.0 refuses it.
     let err = run("SELECT getitem(meta, 'note', 1, 2)").unwrap_err();
-    assert!(err.contains("expected 2 or 3 argument(s), got 4"), "{err}");
+    assert_eq!(
+        err,
+        r#"no function matches "getitem(dict, str, int, int)" name and argument types"#
+    );
 }
 
 /// The #2703 query: `neg(position)` and `neg(balance)`, a multi-currency

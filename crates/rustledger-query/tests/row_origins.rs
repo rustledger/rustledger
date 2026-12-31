@@ -203,7 +203,10 @@ fn an_insert_naming_a_column_twice_keeps_the_last_value_and_its_origin() {
     let err = executor
         .execute(&query)
         .expect_err("the column holds an account name, which has no weight");
-    assert!(err.to_string().starts_with("type error"), "{err}");
+    assert_eq!(
+        err.to_string(),
+        r#"no function matches "weight(str)" name and argument types"#
+    );
 
     let mut executor = Executor::new(&directives);
     run(&mut executor, create);
@@ -257,5 +260,8 @@ fn an_insert_naming_a_column_three_times_keeps_the_last_value_and_its_origin() {
     let err = executor
         .execute(&query)
         .expect_err("the column holds an account name, which has no weight");
-    assert!(err.to_string().starts_with("type error"), "{err}");
+    assert_eq!(
+        err.to_string(),
+        r#"no function matches "weight(str)" name and argument types"#
+    );
 }

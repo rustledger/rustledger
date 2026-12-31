@@ -1052,6 +1052,28 @@ impl Executor<'_> {
             || table_hidden.iter().any(|h| h.eq_ignore_ascii_case(name))
     }
 
+    /// [`Executor::signature_refusal`] of `error`, a refusal of `func` on a
+    /// table row by a function that reads its arguments itself (`meta`,
+    /// `has_account`): its arguments are evaluated on `row` to name their
+    /// types, and the error is kept as it is if one of them fails.
+    fn signature_refusal_on_table_row(
+        &self,
+        func: &FunctionCall,
+        row: TableRow<'_>,
+        column_map: &FxHashMap<String, usize>,
+        error: QueryError,
+    ) -> QueryError {
+        match func
+            .args
+            .iter()
+            .map(|arg| self.evaluate_subquery_expr(arg, row, column_map))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(args) => Self::signature_refusal(&func.name, &args, error),
+            Err(_) => error,
+        }
+    }
+
     /// [`Self::evaluate_subquery_expr`] of a call to `func`, whose name is
     /// `name_upper` in upper case.
     fn evaluate_subquery_function(
@@ -1067,7 +1089,11 @@ impl Executor<'_> {
             name_upper,
             "META" | "ENTRY_META" | "ANY_META" | "POSTING_META"
         ) {
-            return self.eval_meta_on_table_row(name_upper, func, row, column_map);
+            return self
+                .eval_meta_on_table_row(name_upper, func, row, column_map)
+                .map_err(|error| {
+                    self.signature_refusal_on_table_row(func, row, column_map, error)
+                });
         }
 
         // `has_account(regex)` on a table with an `accounts` column, such as
@@ -1079,9 +1105,14 @@ impl Executor<'_> {
             && let Some(&accounts) = column_map.get("accounts")
         {
             let [arg] = func.args.as_slice() else {
-                return Err(QueryError::InvalidArguments(
-                    "has_account".to_string(),
-                    "expected 1 argument".to_string(),
+                return Err(self.signature_refusal_on_table_row(
+                    func,
+                    row,
+                    column_map,
+                    QueryError::InvalidArguments(
+                        "has_account".to_string(),
+                        "expected 1 argument".to_string(),
+                    ),
                 ));
             };
             let pattern = match arg {
@@ -1091,8 +1122,11 @@ impl Executor<'_> {
                 _ => match self.evaluate_subquery_expr(arg, row, column_map)? {
                     Value::String(s) => s,
                     _ => {
-                        return Err(QueryError::Type(
-                            "has_account expects a string pattern".to_string(),
+                        return Err(self.signature_refusal_on_table_row(
+                            func,
+                            row,
+                            column_map,
+                            QueryError::Type("has_account expects a string pattern".to_string()),
                         ));
                     }
                 },
@@ -1560,22 +1594,16 @@ impl Executor<'_> {
     ///
     /// # Errors
     ///
-    /// [`QueryError::Aggregation`] for an aggregate; the function lookup's
-    /// own error for an unknown name or a wrong argument count; and
-    /// [`QueryError::UnknownFunction`] naming `f(position)` for a function
-    /// that does not take or give a position, as bean-query words it, or
-    /// `sum(str)` for a text-valued one under `BALANCES`.
+    /// [`QueryError::Aggregation`] for an aggregate, and
+    /// [`QueryError::UnknownFunction`] naming `f(position)` for an unknown
+    /// function, or one that does not take or give a position, as bean-query
+    /// words it (`no function matches "dect(position)" name and argument
+    /// types`), or `sum(str)` for a text-valued one under `BALANCES`.
     fn check_at_function(&self, name: &str, journal: bool) -> Result<(), QueryError> {
         if Self::is_aggregate_function(name) {
             return Err(QueryError::Aggregation(
                 "aggregates of aggregates are not allowed".to_string(),
             ));
-        }
-        // A NULL argument answers from the name and arity alone.
-        if let Err(e @ (QueryError::UnknownFunction(_) | QueryError::InvalidArguments(..))) =
-            self.evaluate_function_on_values(name, &[Value::Null])
-        {
-            return Err(e);
         }
         // bean-query types `f(position)` at compile time, so `AT number` or
         // `AT currency` is refused before any row is read. The query crate
@@ -1604,10 +1632,13 @@ impl Executor<'_> {
                 if journal {
                     Ok(())
                 } else {
-                    Err(QueryError::UnknownFunction("sum(str)".to_string()))
+                    Err(super::signatures::no_function_matches("sum", ["str"]))
                 }
             }
-            _ => Err(QueryError::UnknownFunction(format!("{name}(position)"))),
+            // An unknown name and a wrong argument count too: bean-query
+            // compiles `f(position)`, and refuses it as any call matching no
+            // signature.
+            _ => Err(super::signatures::no_function_matches(name, ["position"])),
         }
     }
 

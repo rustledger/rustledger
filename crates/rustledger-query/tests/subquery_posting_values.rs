@@ -285,7 +285,11 @@ fn a_failing_value_fails_only_for_a_row_the_outer_query_reads() {
                 &format!("SELECT {function}(account) FROM ({inner})"),
             )
             .expect_err("an account is not a position");
-            assert!(err.starts_with("type error"), "{function}, {inner}: {err}");
+            assert_eq!(
+                err,
+                format!(r#"no function matches "{function}(str)" name and argument types"#),
+                "{function}, {inner}"
+            );
         }
     }
 }

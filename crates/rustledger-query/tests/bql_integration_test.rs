@@ -7764,12 +7764,11 @@ fn test_accounts_table_currencies_column() {
     );
 
     assert_eq!(result.len(), 1);
-    if let Value::StringSet(currencies) = &result.rows[0][1] {
-        assert!(currencies.contains(&"USD".to_string()));
-        assert!(currencies.contains(&"EUR".to_string()));
-    } else {
-        panic!("Expected StringSet for currencies");
-    }
+    // The list of the `open` directive, in its declared order (#3609).
+    assert_eq!(
+        result.rows[0][1],
+        Value::List(vec!["USD".to_string(), "EUR".to_string()])
+    );
 }
 
 #[test]

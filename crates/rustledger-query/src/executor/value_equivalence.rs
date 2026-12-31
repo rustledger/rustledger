@@ -32,6 +32,7 @@ const fn variant(value: &Value) -> &'static str {
         Value::Inventory(_) => "Inventory",
         Value::StringSet(_) => "StringSet",
         Value::StringList(_) => "StringList",
+        Value::List(_) => "List",
         Value::Set(_) => "Set",
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",
@@ -207,6 +208,12 @@ fn value_and_twin() -> impl Strategy<Value = (Value, Value)> {
             list.sort_unstable();
             list.dedup();
             (Value::StringList(list.clone()), Value::StringList(list))
+        }),
+        // `open.currencies`: a list in declared order, so its only twin is
+        // itself, the same members in another order being another value.
+        tags().prop_map(|ts| {
+            let list: Vec<String> = ts.iter().map(|t| (*t).to_string()).collect();
+            (Value::List(list.clone()), Value::List(list))
         }),
         (prop::collection::vec(decimal(), 0..3), 0u32..3).prop_map(|(ds, k)| {
             let set = ds.iter().copied().map(Value::Number).collect();

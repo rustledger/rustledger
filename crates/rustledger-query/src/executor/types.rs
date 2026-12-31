@@ -296,6 +296,20 @@ pub enum Value {
     /// component) prints it as one. The members are sorted and unique, as
     /// `sorted()` of a set leaves them.
     StringList(Vec<String>),
+    /// A list of strings bean-query types `list`, in its own order: an
+    /// `open` directive's currencies (`open.currencies`, and `#accounts`'s
+    /// own `currencies` column), in the order the directive declares them
+    /// (#3609). It is a Python `list` there, so every surface reads it as
+    /// one: its text in a cell (text and CSV), `str()` and `repr()` are
+    /// `['USD', 'EUR']` ([`Self::list_text`]), two compare element by element,
+    /// and the JSON, WASM and FFI surfaces give its members in that order.
+    /// `IN`, `length` and truthiness read its members; bean-query's
+    /// `joinstr` and `findfirst` take no list (rledger's `joinstr` extension
+    /// joins its members in order, compatibility.md Q-40).
+    ///
+    /// Unlike a [`Self::StringList`], whose column is typed `set` and prints
+    /// as one, this one's type is `list`.
+    List(Vec<String>),
     /// Generic set of values for IN operator (supports mixed types).
     Set(Vec<Self>),
     /// Metadata dictionary. Boxed to reduce enum size.
@@ -339,6 +353,14 @@ pub fn is_hidden_meta_key(key: &str) -> bool {
 }
 
 impl Value {
+    /// The text of a [`Value::List`]'s members, Python's `str()` of the
+    /// list bean-query holds: `['USD', 'EUR']`, `[]`. What a text or CSV
+    /// cell, `str()` and `repr()` give for one (#3609).
+    #[must_use]
+    pub fn list_text(items: &[String]) -> String {
+        super::functions::util::python_str_list(items)
+    }
+
     /// The entries a renderer prints for an object value: every entry of a
     /// [`Value::Object`], and those of a [`Value::TableMeta`] whose key
     /// [`is_hidden_meta_key`] does not hide. `None` for any other variant.
@@ -372,6 +394,7 @@ impl Value {
             Self::Position(_) => "position",
             Self::Inventory(_) => "inventory",
             Self::StringSet(_) | Self::StringList(_) | Self::Set(_) => "set",
+            Self::List(_) => "list",
             Self::Metadata(_) | Self::TableMeta(_) => "dict",
             Self::Interval(_) => "relativedelta",
             Self::Object(_) | Self::Null => "object",
@@ -457,7 +480,7 @@ impl Value {
             (Self::StringSet(a), Self::StringSet(b)) => sorted_set(a) == sorted_set(b),
             // Python's list equality: element by element, in order. A list
             // is never the same value as a frozenset.
-            (Self::StringList(a), Self::StringList(b)) => a == b,
+            (Self::StringList(a), Self::StringList(b)) | (Self::List(a), Self::List(b)) => a == b,
             (Self::Set(a), Self::Set(b)) => same_values(a, b),
             (Self::Metadata(a), Self::Metadata(b)) => {
                 a.len() == b.len()
@@ -550,6 +573,10 @@ impl Value {
             }
             Self::StringList(items) => {
                 14u8.hash(state);
+                items.hash(state);
+            }
+            Self::List(items) => {
+                15u8.hash(state);
                 items.hash(state);
             }
             Self::Set(values) => {

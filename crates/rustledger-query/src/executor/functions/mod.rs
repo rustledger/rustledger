@@ -6,7 +6,7 @@ mod account;
 mod date;
 mod math;
 pub(in crate::executor) mod string;
-mod util;
+pub(in crate::executor) mod util;
 
 /// Three-letter English weekday abbreviation (`Mon`..`Sun`) for a Monday-zero
 /// offset (0=Mon … 6=Sun). `WEEKDAY(date)` returns this string, matching

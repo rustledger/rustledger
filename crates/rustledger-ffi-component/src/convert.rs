@@ -652,8 +652,13 @@ fn query_value(v: &Value) -> wit::QueryValue {
                 .collect(),
         ),
         // `other_accounts`, a list in bean-query, goes out as the set its
-        // registry types it (#3592), as it always has.
-        Value::StringSet(set) | Value::StringList(set) => Q::StringSet(set.clone()),
+        // registry types it (#3592), as it always has. `open.currencies`, a
+        // list there typed `list`, goes out in the same case, its members in
+        // the order the directive declares them and its column's datatype
+        // `list` (#3609).
+        Value::StringSet(set) | Value::StringList(set) | Value::List(set) => {
+            Q::StringSet(set.clone())
+        }
         Value::Metadata(m) => Q::Metadata(
             // `Display`, matching the canonical CLI, not `Debug` (which leaked
             // the Rust wrapper, e.g. `String("foo")`).
@@ -698,7 +703,9 @@ fn value_to_json(value: &Value) -> Json {
                 .collect();
             serde_json::json!({ "positions": positions })
         }
-        Value::StringSet(set) | Value::StringList(set) => serde_json::json!(set),
+        Value::StringSet(set) | Value::StringList(set) | Value::List(set) => {
+            serde_json::json!(set)
+        }
         Value::Object(_) | Value::TableMeta(_) => Json::Object(
             value
                 .rendered_object()
@@ -764,6 +771,7 @@ const fn value_datatype(value: &Value) -> &'static str {
         Value::Position(_) => "Position",
         Value::Inventory(_) => "Inventory",
         Value::StringSet(_) | Value::StringList(_) | Value::Set(_) => "set",
+        Value::List(_) => "list",
         Value::Object(_) | Value::TableMeta(_) => "object",
         Value::Metadata(_) => "Metadata",
         Value::Interval(_) => "Interval",

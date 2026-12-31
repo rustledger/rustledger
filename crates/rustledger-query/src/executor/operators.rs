@@ -550,7 +550,7 @@ impl Executor<'_> {
             Value::String(s) => !s.is_empty(),
             Value::Integer(i) => *i != 0,
             Value::Number(n) => !n.is_zero(),
-            Value::StringSet(s) | Value::StringList(s) => !s.is_empty(),
+            Value::StringSet(s) | Value::StringList(s) | Value::List(s) => !s.is_empty(),
             Value::Set(s) => !s.is_empty(),
             Value::Metadata(m) => !m.is_empty(),
             Value::Object(o) | Value::TableMeta(o) => !o.is_empty(),
@@ -608,8 +608,9 @@ impl Executor<'_> {
     /// value that way; the metadata maps are what `IN` is written against.
     fn value_in(&self, left: &Value, right: &Value) -> Result<bool, QueryError> {
         match right {
-            // A string set or list from a column: tags, links, other_accounts.
-            Value::StringSet(set) | Value::StringList(set) => match left {
+            // A string set or list from a column: tags, links, other_accounts,
+            // open.currencies.
+            Value::StringSet(set) | Value::StringList(set) | Value::List(set) => match left {
                 Value::String(needle) => Ok(set.contains(needle)),
                 _ => Err(QueryError::Type(
                     "IN/NOT IN requires string left operand for StringSet".to_string(),
@@ -939,7 +940,10 @@ impl Executor<'_> {
             // element by element, a list that is a prefix of another first
             // (#3592). Python orders frozensets by inclusion, not totally,
             // so a `StringSet` stays unordered.
-            (Value::StringList(a), Value::StringList(b)) => a.cmp(b),
+            // `open.currencies` (#3609) likewise, in its declared order.
+            (Value::StringList(a), Value::StringList(b)) | (Value::List(a), Value::List(b)) => {
+                a.cmp(b)
+            }
             // Intervals roughly by length, ties broken field by field so
             // only the same interval ties (`Interval::sort_key`): by length
             // alone, `1 month` tied `30 days` as a `RANK` and window peer.

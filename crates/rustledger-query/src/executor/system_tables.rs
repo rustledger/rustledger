@@ -102,8 +102,8 @@ pub(super) const ACCOUNTS_COLUMNS: &[ColumnInfo] = &[
     ),
     col(
         "currencies",
-        "set",
-        "Currencies the account allows (not in `SELECT *`)",
+        "list",
+        "Currencies the account allows, in declared order (not in `SELECT *`)",
     ),
     col(
         "booking",
@@ -810,7 +810,7 @@ impl Executor<'_> {
                 Value::String(account.to_string()),
                 open.map_or(Value::Null, |(o, loc)| Self::open_object(o, loc)),
                 close.map_or(Value::Null, |(c, loc)| Self::close_object(c, loc)),
-                Value::StringSet(currencies),
+                Value::List(currencies),
                 booking,
             ];
             table.add_row(row);
@@ -834,7 +834,9 @@ impl Executor<'_> {
             if open.currencies.is_empty() {
                 Value::Null
             } else {
-                Value::StringSet(open.currencies.iter().map(ToString::to_string).collect())
+                // A list in the order the directive declares them, as
+                // beancount's `Open.currencies` is (#3609).
+                Value::List(open.currencies.iter().map(ToString::to_string).collect())
             },
         );
         obj.insert(

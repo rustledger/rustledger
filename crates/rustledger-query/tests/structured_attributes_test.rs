@@ -231,13 +231,13 @@ fn accounts_open_and_close_are_structured() {
         vec![
             vec![
                 s("Assets:Bank"),
-                Value::StringSet(vec!["USD".into()]),
+                Value::List(vec!["USD".into()]),
                 Value::Null,
                 s("x"),
             ],
             vec![
                 s("Assets:Stock"),
-                Value::StringSet(vec!["HOOL".into()]),
+                Value::List(vec!["HOOL".into()]),
                 s("FIFO"),
                 Value::Null,
             ],
@@ -315,7 +315,7 @@ fn accounts_keep_the_first_of_a_same_date_tie() {
         .rows;
     assert_eq!(
         got,
-        vec![vec![Value::StringSet(vec!["USD".into()])]],
+        vec![vec![Value::List(vec!["USD".into()])]],
         "the first of two same-date opens must win the tie"
     );
 }

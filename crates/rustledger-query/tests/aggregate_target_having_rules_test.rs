@@ -291,7 +291,7 @@ fn test_accounts_wildcard_is_account_open_close() {
         run_on(text, "SELECT account, currencies, booking FROM #accounts"),
         lines(&[
             "account,currencies,booking",
-            "Assets:A,StringSet([\"USD\"]),FIFO"
+            "Assets:A,List([\"USD\"]),FIFO"
         ])
     );
     // The coverage check names only the wildcard's columns.

@@ -246,6 +246,9 @@ impl Executor<'_> {
             // there. No Python type is named and the order is sorted, so
             // nothing argues for the cell form here.
             Value::StringList(items) => Ok(Value::String(python_str_list(items))),
+            // `open.currencies`, a Python list in bean-query (#3609), in the
+            // order the directive declares them: `['USD', 'EUR']`.
+            Value::List(items) => Ok(Value::String(Value::list_text(items))),
             // Deliberately NOT Python's repr for the rest: bean-query writes
             // `frozenset({'t1'})`, a metadata `dict` or a `Transaction(...)`
             // dump, which name Python types rather than ledger values.
@@ -310,7 +313,8 @@ impl Executor<'_> {
                 items.sort_unstable();
                 python_frozenset(items.into_iter().map(python_str_repr))
             }
-            Value::StringList(items) => python_str_list(items),
+            // `open.currencies` (#3609) too, in its declared order.
+            Value::StringList(items) | Value::List(items) => python_str_list(items),
             // A literal list, `('a', 'b')`, which only `IN` takes here, is a
             // Python list in bean-query, in the order written.
             Value::Set(items) => {
@@ -478,7 +482,7 @@ const fn python_printable(c: char) -> bool {
 
 /// Python's `repr()` (and `str()`) of a list of strings, in the order
 /// given: `['Income:Bonus', 'Income:Job']`, `[]`.
-fn python_str_list(items: &[String]) -> String {
+pub(in crate::executor) fn python_str_list(items: &[String]) -> String {
     let items: Vec<String> = items.iter().map(|s| python_str_repr(s)).collect();
     format!("[{}]", items.join(", "))
 }

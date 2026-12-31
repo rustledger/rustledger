@@ -144,6 +144,13 @@ fn write_csv<W: Write>(
             }
             push_escaped_csv(&cell, &mut line);
         }
+        // A row whose one field is empty (an empty string, NULL, an empty
+        // set) is `""`, as Python's `csv` writes it for bean-query, not an
+        // empty line, which a CSV reader skips as no row at all (#3610). A
+        // row of two or more fields is its commas, `,`, as there.
+        if row.len() == 1 && line.is_empty() {
+            line.push_str("\"\"");
+        }
         line.push('\n');
         writer.write_all(line.as_bytes())?;
     }
@@ -485,6 +492,10 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
                     out.push_str(s);
                 }
             }
+            // `open.currencies`, a Python list in bean-query, prints as one
+            // there, in a cell (text or CSV) and inside an entry alike:
+            // `['USD', 'EUR']`, in declared order (#3609).
+            Value::List(items) => out.push_str(&Value::list_text(items)),
             Value::Set(values) => {
                 out.push('(');
                 for (i, v) in values.iter().enumerate() {
@@ -556,7 +567,10 @@ fn value_to_json(value: &Value) -> serde_json::Value {
             lot: p,
         }),
         Value::Inventory(_) => serde_json_value(&JsonCell(value)),
-        Value::StringSet(set) | Value::StringList(set) => serde_json::json!(set),
+        // A list in its own order (`open.currencies`: declared, #3609).
+        Value::StringSet(set) | Value::StringList(set) | Value::List(set) => {
+            serde_json::json!(set)
+        }
         Value::Set(values) => {
             let arr: Vec<serde_json::Value> = values.iter().map(value_to_json).collect();
             serde_json::Value::Array(arr)

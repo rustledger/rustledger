@@ -192,6 +192,49 @@ fn query_row_count_matches_executor() -> Result<()> {
     Ok(())
 }
 
+/// An interval cell crosses the component as `relativedelta`'s years,
+/// months and days (WIT 6.0.0, #3602), the fields the native executor holds:
+/// months and days added together are one interval, months past eleven fold
+/// into years, a week is seven days.
+#[test]
+fn query_interval_cells_match_executor() -> Result<()> {
+    if !component_built() {
+        return Ok(());
+    }
+    let q = "SELECT interval('1 month') + interval('1 day'), interval('-13 months'), \
+             interval('3 weeks'), interval('1 year') + interval('-1 month') LIMIT 1";
+    let (mut store, inst) = instantiate()?;
+    let result = inst
+        .rustledger_ledger_ledger()
+        .call_query(&mut store, LEDGER, q)?;
+    assert!(
+        result.errors.is_empty(),
+        "query errored: {:?}",
+        result.errors
+    );
+    let component: Vec<(i64, i64, i64)> = result.rows[0]
+        .iter()
+        .map(|cell| match cell {
+            rustledger::ledger::types::QueryValue::Interval(iv) => (iv.years, iv.months, iv.days),
+            other => panic!("an interval must cross as query-value::interval, got {other:?}"),
+        })
+        .collect();
+
+    let loaded = rustledger_ffi_wasi::helpers::load_source(LEDGER);
+    let native = rustledger_query::Executor::new(&loaded.directives)
+        .execute(&rustledger_query::parse(q)?)?;
+    let native: Vec<(i64, i64, i64)> = native.rows[0]
+        .iter()
+        .map(|cell| match cell {
+            rustledger_query::Value::Interval(iv) => (iv.years(), iv.months(), iv.days()),
+            other => panic!("expected an interval, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(component, native);
+    assert_eq!(component, [(0, 1, 1), (-1, -1, 0), (0, 0, 21), (1, -1, 0)]);
+    Ok(())
+}
+
 const LEDGER_WITH_HISTORY: &str = "\
 2023-01-01 open Assets:Cash USD
 2023-01-01 open Equity:Opening-Balances USD

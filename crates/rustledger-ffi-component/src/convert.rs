@@ -15,7 +15,7 @@
 
 use rustledger_core::{Directive, MetaValue, Metadata, NaiveDate};
 use rustledger_ffi_wasi as ffi;
-use rustledger_query::{Executor, IntervalUnit, Value, parse as parse_query};
+use rustledger_query::{Executor, Value, parse as parse_query};
 use serde_json::Value as Json;
 
 use crate::exports::rustledger::ledger::ledger as out;
@@ -662,14 +662,9 @@ fn query_value(v: &Value) -> wit::QueryValue {
                 .collect(),
         ),
         Value::Interval(iv) => Q::Interval(wit::Interval {
-            count: iv.count,
-            unit: match iv.unit {
-                IntervalUnit::Day => wit::IntervalUnit::Day,
-                IntervalUnit::Week => wit::IntervalUnit::Week,
-                IntervalUnit::Month => wit::IntervalUnit::Month,
-                IntervalUnit::Quarter => wit::IntervalUnit::Quarter,
-                IntervalUnit::Year => wit::IntervalUnit::Year,
-            },
+            years: iv.years(),
+            months: iv.months(),
+            days: iv.days(),
         }),
         // A per-type `meta` goes as the object it renders as, without its
         // location keys (#3517): the same `json` case and content as before.
@@ -720,15 +715,11 @@ fn value_to_json(value: &Value) -> Json {
                 .collect();
             Json::Object(obj)
         }
+        // The `relativedelta` fields (#3602), as the CLI's JSON has them.
         Value::Interval(iv) => serde_json::json!({
-            "count": iv.count,
-            "unit": match iv.unit {
-                IntervalUnit::Day => "day",
-                IntervalUnit::Week => "week",
-                IntervalUnit::Month => "month",
-                IntervalUnit::Quarter => "quarter",
-                IntervalUnit::Year => "year",
-            },
+            "years": iv.years(),
+            "months": iv.months(),
+            "days": iv.days(),
         }),
         Value::Set(set) => Json::Array(set.iter().map(value_to_json).collect()),
     }
@@ -6030,5 +6021,26 @@ mod surface_agreement {
             let loaded = super::load_file(path, false, &[], false);
             check(case, "load-file", &loaded.errors);
         }
+    }
+
+    /// An interval cell crosses as `relativedelta`'s three fields (WIT
+    /// 6.0.0, #3602), typed and in the `json` projection alike, so months
+    /// and days together are one value: `interval('1 month') +
+    /// interval('1 day')` is bean-query's `relativedelta(months=+1, days=+1)`.
+    #[test]
+    fn interval_cell_carries_years_months_and_days() {
+        let value = rustledger_query::Value::Interval(
+            rustledger_query::Interval::new(1, 13, -2).expect("a small interval"),
+        );
+        match super::query_value(&value) {
+            wit::QueryValue::Interval(iv) => {
+                assert_eq!((iv.years, iv.months, iv.days), (2, 1, -2));
+            }
+            other => panic!("an interval must cross as query-value::interval, got {other:?}"),
+        }
+        assert_eq!(
+            super::value_to_json(&value),
+            serde_json::json!({"years": 2, "months": 1, "days": -2})
+        );
     }
 }

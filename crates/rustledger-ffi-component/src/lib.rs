@@ -95,7 +95,11 @@ use exports::rustledger::ledger::util::{Guest as UtilGuest, TypesInfo};
 /// entry's source row and the coded diagnostics) and fills `code`, `line`
 /// and `entry-index` on `importer.extract`'s warnings, which now include
 /// the rows the importer skipped (#3398).
-const API_VERSION: &str = "5.1";
+///
+/// 6.0 changes the `interval` record to dateutil's `relativedelta` fields,
+/// `years`, `months` and `days`, replacing `count` and `interval-unit`, so
+/// that an interval of months and days is one value (#3602).
+const API_VERSION: &str = "6.0";
 
 struct Component;
 

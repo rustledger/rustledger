@@ -2692,7 +2692,7 @@ fn test_interval_basic_construction() {
     assert_eq!(result.len(), 1);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Day))
+        Value::Interval(Interval::of(1, IntervalUnit::Day).unwrap())
     );
 }
 
@@ -2706,35 +2706,35 @@ fn test_interval_all_units() {
     let result = execute_query("SELECT interval(5, 'day') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(5, IntervalUnit::Day))
+        Value::Interval(Interval::of(5, IntervalUnit::Day).unwrap())
     );
 
     // Week
     let result = execute_query("SELECT interval(2, 'week') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(2, IntervalUnit::Week))
+        Value::Interval(Interval::of(2, IntervalUnit::Week).unwrap())
     );
 
     // Month
     let result = execute_query("SELECT interval(3, 'month') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(3, IntervalUnit::Month))
+        Value::Interval(Interval::of(3, IntervalUnit::Month).unwrap())
     );
 
     // Quarter
     let result = execute_query("SELECT interval(4, 'quarter') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(4, IntervalUnit::Quarter))
+        Value::Interval(Interval::of(4, IntervalUnit::Quarter).unwrap())
     );
 
     // Year
     let result = execute_query("SELECT interval(1, 'year') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Year))
+        Value::Interval(Interval::of(1, IntervalUnit::Year).unwrap())
     );
 }
 
@@ -2747,7 +2747,7 @@ fn test_interval_negative() {
     let result = execute_query("SELECT interval(-7, 'day') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(-7, IntervalUnit::Day))
+        Value::Interval(Interval::of(-7, IntervalUnit::Day).unwrap())
     );
 }
 
@@ -2975,7 +2975,7 @@ fn test_interval_zero() {
     let result = execute_query("SELECT interval(0, 'day') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(0, IntervalUnit::Day))
+        Value::Interval(Interval::of(0, IntervalUnit::Day).unwrap())
     );
 
     // Date + zero interval should return same date
@@ -3081,21 +3081,21 @@ fn test_interval_case_insensitive_unit() {
     let result = execute_query("SELECT interval(1, 'DAY') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Day))
+        Value::Interval(Interval::of(1, IntervalUnit::Day).unwrap())
     );
 
     // Mixed case
     let result = execute_query("SELECT interval(1, 'Month') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Month))
+        Value::Interval(Interval::of(1, IntervalUnit::Month).unwrap())
     );
 
     // Short form
     let result = execute_query("SELECT interval(1, 'd') LIMIT 1", &directives);
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Day))
+        Value::Interval(Interval::of(1, IntervalUnit::Day).unwrap())
     );
 }
 

@@ -129,17 +129,31 @@ fn interval() -> impl Strategy<Value = Interval> {
         Just(IntervalUnit::Quarter),
         Just(IntervalUnit::Year),
     ];
-    (-3i64..4, unit).prop_map(|(count, unit)| Interval::new(count, unit))
+    (-3i64..4, unit, -2i64..3).prop_map(|(count, unit, days)| {
+        let of = Interval::of(count, unit).expect("a small interval");
+        of.checked_add(&Interval::of(days, IntervalUnit::Day).expect("a small interval"))
+            .expect("a small interval")
+    })
 }
 
-/// The same interval in another unit, as `relativedelta` folds them.
+/// The same interval built another way, as `relativedelta` folds them: its
+/// years as months, its days as weeks and days. (`interval()` never mixes
+/// signs of years and months, where `1 year -1 month` is not `11 months`.)
 fn interval_twin(i: &Interval) -> Interval {
-    match i.unit {
-        IntervalUnit::Week => Interval::new(i.count * 7, IntervalUnit::Day),
-        IntervalUnit::Quarter => Interval::new(i.count * 3, IntervalUnit::Month),
-        IntervalUnit::Year => Interval::new(i.count * 12, IntervalUnit::Month),
-        IntervalUnit::Day | IntervalUnit::Month => i.clone(),
-    }
+    let months = i.total_months().expect("a small interval");
+    let (weeks, days) = (i.days().div_euclid(7), i.days().rem_euclid(7));
+    [
+        Interval::of(months, IntervalUnit::Month),
+        Interval::of(weeks, IntervalUnit::Week),
+        Interval::of(days, IntervalUnit::Day),
+    ]
+    .into_iter()
+    .map(|part| part.expect("a small interval"))
+    .try_fold(
+        Interval::of(0, IntervalUnit::Day).expect("zero"),
+        |sum, part| sum.checked_add(&part),
+    )
+    .expect("a small interval")
 }
 
 /// A value of any variant, and a twin that is the same value.

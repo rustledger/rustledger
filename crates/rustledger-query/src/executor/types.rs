@@ -48,71 +48,190 @@ impl IntervalUnit {
     }
 }
 
-/// An interval value for date arithmetic.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// An interval value for date arithmetic: dateutil's `relativedelta`, the
+/// type bean-query's intervals are (#3602).
+///
+/// It holds years, months and days as separate fields, normalized as
+/// `relativedelta` normalizes them: a count of months past eleven either
+/// way folds into years, keeping its sign (`13 months` is `1 year 1 month`,
+/// `-13 months` is `-1 year -1 month`), and a week is seven days. Nothing
+/// else folds: days never become months, and `1 year -1 month` stays as it
+/// is, so it is a different value from `11 months`, as it is there.
+/// Equality and hashing are field by field, `relativedelta.__eq__`.
+///
+/// The fields are private so that every interval is normalized; build one
+/// with [`Interval::new`] or [`Interval::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Interval {
-    /// The count (can be negative).
-    pub count: i64,
-    /// The unit.
-    pub unit: IntervalUnit,
+    years: i64,
+    months: i64,
+    days: i64,
 }
 
 impl Interval {
-    /// Create a new interval.
-    pub const fn new(count: i64, unit: IntervalUnit) -> Self {
-        Self { count, unit }
-    }
-
-    /// Convert interval to an approximate number of days for comparison.
-    /// Uses: Day=1, Week=7, Month=30, Quarter=91, Year=365.
-    pub(crate) const fn to_approx_days(&self) -> i64 {
-        let days_per_unit = match self.unit {
-            IntervalUnit::Day => 1,
-            IntervalUnit::Week => 7,
-            IntervalUnit::Month => 30,
-            IntervalUnit::Quarter => 91,
-            IntervalUnit::Year => 365,
+    /// The interval of `years`, `months` and `days`, normalized as
+    /// `relativedelta(years=, months=, days=)` normalizes it: months past
+    /// eleven either way fold into years. `None` where the years overflow.
+    #[must_use]
+    pub const fn new(years: i64, months: i64, days: i64) -> Option<Self> {
+        // Rust's `/` and `%` truncate toward zero, which is `_fix`'s
+        // `divmod` of the magnitude with the sign put back.
+        let Some(years) = years.checked_add(months / 12) else {
+            return None;
         };
-        self.count.saturating_mul(days_per_unit)
+        Some(Self {
+            years,
+            months: months % 12,
+            days,
+        })
     }
 
-    /// Add this interval to a date.
-    ///
-    /// `None` where the result is no date (past year 9999, or a count too
-    /// large for a span at all: `jiff::ToSpan` would panic on that, so the
-    /// span is built fallibly).
-    pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
-        let span = jiff::Span::new();
-        let span = match self.unit {
-            IntervalUnit::Day => span.try_days(self.count),
-            IntervalUnit::Week => span.try_weeks(self.count),
-            IntervalUnit::Month => span.try_months(self.count),
-            IntervalUnit::Quarter => span.try_months(self.count.checked_mul(3)?),
-            IntervalUnit::Year => span.try_years(self.count),
+    /// `count` of `unit`: a week is seven days, a quarter three months.
+    /// `None` where that overflows.
+    #[must_use]
+    pub const fn of(count: i64, unit: IntervalUnit) -> Option<Self> {
+        match unit {
+            IntervalUnit::Day => Self::new(0, 0, count),
+            IntervalUnit::Week => match count.checked_mul(7) {
+                Some(days) => Self::new(0, 0, days),
+                None => None,
+            },
+            IntervalUnit::Month => Self::new(0, count, 0),
+            IntervalUnit::Quarter => match count.checked_mul(3) {
+                Some(months) => Self::new(0, months, 0),
+                None => None,
+            },
+            IntervalUnit::Year => Self::new(count, 0, 0),
         }
-        .ok()?;
-        date.checked_add(span).ok()
+    }
+
+    /// The years.
+    #[must_use]
+    pub const fn years(&self) -> i64 {
+        self.years
+    }
+
+    /// The months, between -11 and 11.
+    #[must_use]
+    pub const fn months(&self) -> i64 {
+        self.months
+    }
+
+    /// The days.
+    #[must_use]
+    pub const fn days(&self) -> i64 {
+        self.days
+    }
+
+    /// Whether it has years or months, the test bean-query's `date_bin`
+    /// makes (`stride.months or stride.years`) to step by it rather than
+    /// divide by its days.
+    #[must_use]
+    pub const fn has_months(&self) -> bool {
+        self.years != 0 || self.months != 0
+    }
+
+    /// Its years and months as a count of months. `None` where that
+    /// overflows.
+    #[must_use]
+    pub const fn total_months(&self) -> Option<i64> {
+        match self.years.checked_mul(12) {
+            Some(months) => months.checked_add(self.months),
+            None => None,
+        }
+    }
+
+    /// `self + other`, `relativedelta.__add__`: field by field, then
+    /// normalized. `None` where a field overflows.
+    #[must_use]
+    pub const fn checked_add(&self, other: &Self) -> Option<Self> {
+        match (
+            self.years.checked_add(other.years),
+            self.months.checked_add(other.months),
+            self.days.checked_add(other.days),
+        ) {
+            (Some(years), Some(months), Some(days)) => Self::new(years, months, days),
+            _ => None,
+        }
+    }
+
+    /// `-self`, `relativedelta.__neg__`. `None` where a field is `i64::MIN`.
+    #[must_use]
+    pub const fn checked_neg(&self) -> Option<Self> {
+        match (
+            self.years.checked_neg(),
+            self.months.checked_neg(),
+            self.days.checked_neg(),
+        ) {
+            (Some(years), Some(months), Some(days)) => Some(Self {
+                years,
+                months,
+                days,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The `ORDER BY` key of an interval, which bean-query cannot sort at
+    /// all (`relativedelta` has no `<`): roughly by length first (a month
+    /// as 30 days, a year as 365), then field by field, so two intervals
+    /// tie only where they are the same value. `1 month` and `30 days` do
+    /// not tie, and so are separate `RANK`s and window peers.
+    pub(crate) fn sort_key(&self) -> (i128, i64, i64, i64) {
+        let approx_days =
+            i128::from(self.years) * 365 + i128::from(self.months) * 30 + i128::from(self.days);
+        (approx_days, self.years, self.months, self.days)
+    }
+
+    /// Add this interval to a date, as `date + relativedelta` does: the
+    /// years and months first, the day clamped to the end of the month
+    /// reached (`2024-01-31 + 1 month` is `2024-02-29`), then the days
+    /// (`2024-01-31 + 1 month 1 day` is `2024-03-01`).
+    ///
+    /// `None` where the result, or the date the months reach, is no date
+    /// (past year 9999, or a count too large for a span at all:
+    /// `jiff::ToSpan` would panic on that, so the span is built fallibly).
+    #[must_use]
+    pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
+        let months = jiff::Span::new().try_months(self.total_months()?).ok()?;
+        let date = date.checked_add(months).ok()?;
+        let days = jiff::Span::new().try_days(self.days).ok()?;
+        date.checked_add(days).ok()
     }
 }
 
 /// An interval's cell text, the one every text surface prints (the CLI's
-/// text and CSV cells, WASM, `str()`): `1 day`, `-2 months`, `3 quarters`.
+/// text and CSV cells, WASM, `str()`): its non-zero fields, largest first,
+/// `1 day`, `-2 months`, `1 year 1 month 1 day`; `0 days` for none.
 ///
 /// Not bean-query's: its cells print the Python `repr()` of the
 /// `relativedelta` (`relativedelta(days=+1)`), which names a Python type
 /// rather than a ledger value; `repr()` gives that form here
-/// (compatibility.md Q-34).
+/// (compatibility.md Q-34). A week prints as its days and a quarter as its
+/// months, as the `relativedelta` holds them.
 impl std::fmt::Display for Interval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let unit = match self.unit {
-            IntervalUnit::Day => "day",
-            IntervalUnit::Week => "week",
-            IntervalUnit::Month => "month",
-            IntervalUnit::Quarter => "quarter",
-            IntervalUnit::Year => "year",
-        };
-        let plural = if self.count.abs() == 1 { "" } else { "s" };
-        write!(f, "{} {unit}{plural}", self.count)
+        let fields = [
+            (self.years, "year"),
+            (self.months, "month"),
+            (self.days, "day"),
+        ];
+        let mut first = true;
+        for (count, unit) in fields {
+            if count == 0 {
+                continue;
+            }
+            if !first {
+                f.write_str(" ")?;
+            }
+            first = false;
+            let plural = if count.unsigned_abs() == 1 { "" } else { "s" };
+            write!(f, "{count} {unit}{plural}")?;
+        }
+        if first {
+            f.write_str("0 days")?;
+        }
+        Ok(())
     }
 }
 
@@ -345,7 +464,7 @@ impl Value {
                     && a.iter()
                         .all(|(k, v)| b.get(k).is_some_and(|w| same_meta_value(v, w)))
             }
-            (Self::Interval(a), Self::Interval(b)) => interval_parts(a) == interval_parts(b),
+            (Self::Interval(a), Self::Interval(b)) => a == b,
             // Hidden keys count, as in bean-query, whose DISTINCT compares
             // the whole dict: two `{}` cells of different lines are two
             // values there (#3517). An object and a per-type `meta` are never
@@ -451,7 +570,7 @@ impl Value {
             }
             Self::Interval(interval) => {
                 10u8.hash(state);
-                interval_parts(interval).hash(state);
+                interval.hash(state);
             }
             Self::Object(obj) => {
                 11u8.hash(state);
@@ -534,19 +653,6 @@ fn sorted_set(set: &[String]) -> smallvec::SmallVec<[&str; 4]> {
     sorted.sort_unstable();
     sorted.dedup();
     sorted
-}
-
-/// An interval as dateutil's `relativedelta` holds it: whole months (a year
-/// is twelve, a quarter three) and days (a week is seven).
-fn interval_parts(interval: &Interval) -> (i128, i128) {
-    let count = i128::from(interval.count);
-    match interval.unit {
-        IntervalUnit::Day => (0, count),
-        IntervalUnit::Week => (0, count * 7),
-        IntervalUnit::Month => (count, 0),
-        IntervalUnit::Quarter => (count * 3, 0),
-        IntervalUnit::Year => (count * 12, 0),
-    }
 }
 
 /// Python's `==` on two metadata values: a number equals an integer of the

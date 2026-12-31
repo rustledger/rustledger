@@ -136,7 +136,7 @@ Plugins (`implicit_prices`, `sell_gains`, and any plugin that rewrites the sale)
 see and return such a sale's booked cost under the option, and so do the
 plugins the FFI component runs for a host (`load-file`'s and `session.from-file`'s
 `plugins`). The component reports the option as `ledger-options.use-total-cost-lot-matching`
-(contract `rustledger:ledger@5.x`). Its functions that take directives back from
+(contract `rustledger:ledger@6.x`). Its functions that take directives back from
 the host accept such a sale when told the ledger sets it: `session.from-entries-with-options`
 and that session's `dedup` read the field of the options they hold (a session
 loaded from source or a file holds the ledger's own), and `builder.create`,

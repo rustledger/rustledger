@@ -261,22 +261,6 @@ fn test_interval_plus_interval_adds_as_relativedelta() {
              str(interval('1 week') + interval('2 weeks'))"
         )
         .as_deref(),
-        Ok("2025-02-28|2024-01-03|3 weeks")
+        Ok("2025-02-28|2024-01-03|21 days")
     );
-}
-
-/// bean-query gives `relativedelta(months=+1, days=+1)`, which rledger's
-/// interval, one count of one unit, cannot hold (compatibility.md Q-37).
-#[test]
-fn test_interval_of_months_plus_days_is_refused() {
-    for expr in [
-        "interval('1 month') + interval('1 day')",
-        "interval('1 day') - interval('1 year')",
-    ] {
-        let err = run(&format!("SELECT {expr}")).expect_err(expr);
-        assert!(
-            err.contains("an interval holds a single unit"),
-            "{expr}: {err}"
-        );
-    }
 }

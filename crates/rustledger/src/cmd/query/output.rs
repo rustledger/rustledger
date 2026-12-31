@@ -568,15 +568,11 @@ fn value_to_json(value: &Value) -> serde_json::Value {
                 .collect();
             serde_json::Value::Object(obj)
         }
+        // The `relativedelta` fields (#3602), all three always present.
         Value::Interval(interval) => serde_json::json!({
-            "count": interval.count,
-            "unit": match interval.unit {
-                rustledger_query::IntervalUnit::Day => "day",
-                rustledger_query::IntervalUnit::Week => "week",
-                rustledger_query::IntervalUnit::Month => "month",
-                rustledger_query::IntervalUnit::Quarter => "quarter",
-                rustledger_query::IntervalUnit::Year => "year",
-            },
+            "years": interval.years(),
+            "months": interval.months(),
+            "days": interval.days(),
         }),
         // A per-type `meta` without its location keys, as text prints it
         // (#3517).
@@ -598,6 +594,22 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
     use rustledger_core::{Amount, Cost, Inventory, Position};
+
+    /// An interval goes out in JSON as `relativedelta`'s three fields
+    /// (#3602), all present, so months and days together are one value.
+    #[test]
+    fn test_value_to_json_interval_is_its_three_fields() {
+        let months_and_days = rustledger_query::Interval::new(0, 1, 1).expect("a small interval");
+        assert_eq!(
+            value_to_json(&Value::Interval(months_and_days)),
+            serde_json::json!({"years": 0, "months": 1, "days": 1})
+        );
+        let folded = rustledger_query::Interval::new(0, -13, 0).expect("a small interval");
+        assert_eq!(
+            value_to_json(&Value::Interval(folded)),
+            serde_json::json!({"years": -1, "months": -1, "days": 0})
+        );
+    }
 
     /// The precision histogram must describe the numbers that are PRINTED.
     ///

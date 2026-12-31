@@ -101,7 +101,8 @@ impl Executor<'_> {
                 }
                 // rledger's own `interval(unit)` (Q-33): one unit.
                 Ok(IntervalUnit::parse_unit(text)
-                    .map_or(Value::Null, |unit| Value::Interval(Interval::new(1, unit))))
+                    .and_then(|unit| Interval::of(1, unit))
+                    .map_or(Value::Null, Value::Interval))
             }
             // rledger's own `interval(count, unit)` (Q-33).
             2 => {
@@ -139,7 +140,13 @@ impl Executor<'_> {
                         format!("invalid interval unit: {unit_str}"),
                     )
                 })?;
-                Ok(Value::Interval(Interval::new(count, unit)))
+                Interval::of(count, unit)
+                    .map(Value::Interval)
+                    .ok_or_else(|| {
+                        QueryError::Evaluation(format!(
+                            "interval(): count out of range in {count} {unit_str}"
+                        ))
+                    })
             }
             _ => Err(QueryError::InvalidArguments(
                 "INTERVAL".to_string(),
@@ -433,9 +440,13 @@ impl Executor<'_> {
     pub(crate) fn date_bin_on_values(args: &[Value]) -> Result<Value, QueryError> {
         Self::require_args_count("DATE_BIN", args, 3)?;
 
+        let out_of_range =
+            || QueryError::Evaluation("DATE_BIN: resulting date out of range".to_string());
         let stride = match &args[0] {
-            Value::Interval(interval) => interval.clone(),
-            Value::Integer(days) => Interval::new(*days, IntervalUnit::Day),
+            Value::Interval(interval) => *interval,
+            Value::Integer(days) => {
+                Interval::of(*days, IntervalUnit::Day).ok_or_else(out_of_range)?
+            }
             Value::String(text) => date_bin_stride(text)?,
             _ => {
                 return Err(QueryError::Type(
@@ -456,35 +467,111 @@ impl Executor<'_> {
             ));
         };
 
-        let out_of_range =
-            || QueryError::Evaluation("DATE_BIN: resulting date out of range".to_string());
-        let (count, months) = match stride.unit {
-            IntervalUnit::Day => (Some(stride.count), false),
-            IntervalUnit::Week => (stride.count.checked_mul(7), false),
-            IntervalUnit::Month => (Some(stride.count), true),
-            IntervalUnit::Quarter => (stride.count.checked_mul(3), true),
-            IntervalUnit::Year => (stride.count.checked_mul(12), true),
-        };
-        let count = count.ok_or_else(out_of_range)?;
-        if count == 0 {
-            return Err(QueryError::Evaluation(
-                "DATE_BIN: stride must not be zero".to_string(),
-            ));
+        if !stride.has_months() {
+            let count = stride.days();
+            if count == 0 {
+                return Err(QueryError::Evaluation(
+                    "DATE_BIN: stride must not be zero".to_string(),
+                ));
+            }
+            if count < 0 {
+                // bean-query: `NULL` ("FIXME: this should raise an error").
+                return Ok(Value::Null);
+            }
+            let diff = i64::from(source.since(origin).unwrap_or_default().get_days());
+            let bin = diff.div_euclid(count) * count;
+            return add_days(origin, bin).map(Value::Date);
         }
-        if count < 0 {
-            // bean-query: `NULL` ("FIXME: this should raise an error").
-            return Ok(Value::Null);
-        }
-
-        if months {
-            return month_stride_bin(count, source, origin)
+        if stride.days() == 0 {
+            let months = stride.total_months().ok_or_else(out_of_range)?;
+            if months < 0 {
+                // bean-query: `NULL` ("FIXME: this should raise an error").
+                return Ok(Value::Null);
+            }
+            return month_stride_bin(months, source, origin)
                 .map(Value::Date)
                 .ok_or_else(out_of_range);
         }
-        let diff = i64::from(source.since(origin).unwrap_or_default().get_days());
-        let bin = diff.div_euclid(count) * count;
-        add_days(origin, bin).map(Value::Date)
+        // Months and days together (#3602): bean-query's `origin + stride
+        // <= origin` test, then its stepping, one stride at a time.
+        let first = stride.add_to_date(origin).ok_or_else(out_of_range)?;
+        if first <= origin {
+            return Ok(Value::Null);
+        }
+        mixed_stride_bin(stride, source, origin).map(Value::Date)
     }
+}
+
+/// The most strides [`mixed_stride_bin`] steps from the origin, forwards or
+/// back, before it gives up with an error. bean-query has no limit (it just
+/// takes the time); here a query can come from an untrusted editor buffer
+/// (the LSP) or web page (WASM), and a stride of a few days stepped across
+/// the calendar would otherwise take millions of steps per row
+/// (compatibility.md Q-36). 100,000 strides of `1 month 1 day` are more
+/// than 8,000 years.
+const MIXED_STRIDE_MAX_STEPS: u32 = 100_000;
+
+/// `DATE_BIN` for a stride of months and days together
+/// (`interval('1 month') + interval('1 day')`), which steps forward from
+/// `origin`: bean-query's loops, a `relativedelta` addition at a time
+/// (months first, clamped, then days). There is no closed form, the days
+/// shifting the day of the month at every step, so the steps are capped at
+/// [`MIXED_STRIDE_MAX_STEPS`]: a bin further from the origin than that is
+/// an error, where bean-query steps on.
+///
+/// The boundary is Q-36's, as in [`month_stride_bin`]: forwards, a source
+/// on a step starts that bin. A stride whose step stops advancing
+/// (`1 month -29 days` takes 2024-01-30 to 2024-01-31 and then 2024-01-31
+/// to itself) is an error where bean-query's loop never ends
+/// (compatibility.md Q-36).
+fn mixed_stride_bin(
+    stride: Interval,
+    source: NaiveDate,
+    origin: NaiveDate,
+) -> Result<NaiveDate, QueryError> {
+    let out_of_range =
+        || QueryError::Evaluation("DATE_BIN: resulting date out of range".to_string());
+    let stalled = |at: NaiveDate| {
+        QueryError::Evaluation(format!("DATE_BIN: stride {stride} does not move past {at}"))
+    };
+    let too_far = || {
+        QueryError::Evaluation(format!(
+            "DATE_BIN: stride {stride} takes more than {MIXED_STRIDE_MAX_STEPS} steps \
+             from {origin} to {source}"
+        ))
+    };
+    let back = stride.checked_neg().ok_or_else(out_of_range)?;
+    let forwards = source >= origin;
+    let mut bin = origin;
+    // `steps` strides taken so far: `bin` is that many from the origin.
+    for steps in 0..=MIXED_STRIDE_MAX_STEPS {
+        if forwards {
+            let next = stride.add_to_date(bin).ok_or_else(out_of_range)?;
+            if next <= bin {
+                return Err(stalled(bin));
+            }
+            if next > source {
+                return Ok(bin);
+            }
+            if steps == MIXED_STRIDE_MAX_STEPS {
+                break;
+            }
+            bin = next;
+        } else {
+            if steps == MIXED_STRIDE_MAX_STEPS {
+                break;
+            }
+            let previous = back.add_to_date(bin).ok_or_else(out_of_range)?;
+            if previous >= bin {
+                return Err(stalled(bin));
+            }
+            if previous <= source {
+                return Ok(previous);
+            }
+            bin = previous;
+        }
+    }
+    Err(too_far())
 }
 
 /// A `DATE_BIN` stride string read as bean-query's `date_bin(str, ...)`
@@ -516,7 +603,8 @@ fn date_bin_stride(text: &str) -> Result<Interval, QueryError> {
             "DATE_BIN: unknown unit '{unit}', expected day(s), week(s), month(s), quarter(s), or year(s)"
         ))
     })?;
-    Ok(Interval::new(count, unit))
+    Interval::of(count, unit)
+        .ok_or_else(|| QueryError::Type(format!("DATE_BIN: stride out of range '{text}'")))
 }
 
 /// Days in `month` (1-12) of the proleptic Gregorian `year`.
@@ -659,7 +747,7 @@ fn beanquery_interval(text: &str) -> Result<Option<Interval>, QueryError> {
         _ => (IntervalUnit::Year, 1000),
     };
     let count = count.checked_mul(factor).ok_or_else(out_of_range)?;
-    Ok(Some(Interval::new(count, unit)))
+    Interval::of(count, unit).map(Some).ok_or_else(out_of_range)
 }
 
 /// Add `days` to `date`, returning a graceful error instead of panicking when

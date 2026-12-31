@@ -6,7 +6,7 @@ the WASI-p1 → p2 migration ([#1384](https://github.com/rustledger/rustledger/i
 
 `wit/world.wit` is the single source of truth for the wire shape; `src/lib.rs`
 and `src/convert.rs` implement the `rustledger` world's exports. The contract
-is `rustledger:ledger@5.x`; the `package` line of `world.wit` gives the exact
+is `rustledger:ledger@6.x`; the `package` line of `world.wit` gives the exact
 version, and its doc comments say what changed in each version. 5.0.0 added
 the ledger's experimental `use_total_cost_lot_matching` option: it is reported
 in `ledger-options`, and every free `builder` / `format` function that takes
@@ -14,7 +14,10 @@ directives back gains a `use-total-cost-lot-matching` parameter (pass the value
 `info()` reported), so a sale booked at its stated total converts back. 5.1.0
 added `importer.extract-outcomes` (every input row accounted for: each entry's
 source row and the coded diagnostics) and fills `code`, `line` and
-`entry-index` on `importer.extract`'s warnings.
+`entry-index` on `importer.extract`'s warnings. 6.0.0 changed the `interval`
+record, a query cell, to `relativedelta`'s `years`, `months` and `days`
+(replacing `count` and `interval-unit`), so months and days add into one
+interval.
 
 ## Status
 

@@ -15,7 +15,7 @@
 // `importer` (identify / infer / extract). The host provides `host` (decrypt).
 // All exports are implemented in `crates/rustledger-ffi-component`.
 
-package rustledger:ledger@5.1.0;
+package rustledger:ledger@6.0.0;
 
 /// Shared data types, translated 1:1 from `types/output.rs`.
 interface types {
@@ -288,11 +288,14 @@ interface types {
   /// A booked inventory position: units + optional realized cost (#1399).
   record position { units: amount, cost: option<cost> }
 
-  /// The unit of a date GROUP-BY interval bucket.
-  enum interval-unit { day, week, month, quarter, year }
-
-  /// An interval bucket (GROUP BY date functions).
-  record interval { count: s64, unit: interval-unit }
+  /// A BQL interval (`interval('1 month')`, a `date_bin` stride): dateutil's
+  /// `relativedelta`, as bean-query has it. 6.0.0 replaced `count` and the
+  /// `interval-unit` enum with these three fields, so that months and days
+  /// add into one interval (#3602). `months` is between -11 and 11 (more
+  /// fold into `years`, keeping their sign); a week is seven `days`. Applied
+  /// to a date: years and months first, the day clamped to the month's end,
+  /// then the days.
+  record interval { years: s64, months: s64, days: s64 }
 
   /// A query result cell. Mirrors `rustledger_query::Value` as projected by
   /// `value_to_json`.

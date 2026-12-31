@@ -11,6 +11,125 @@ use crate::error::QueryError;
 use super::Executor;
 use super::types::{KeyIndex, PostingContext, Row, TableRow, Value};
 
+/// The running total of `sum()`, shared by the posting and the subquery
+/// aggregation so the two cannot drift.
+///
+/// bean-query's `sum` keeps the type of what it sums (`SumInt`,
+/// `SumDecimal`, `SumAmount`, `SumPosition`, `SumInventory`): integers sum
+/// to an integer (`sum(1)` is `4`, not `4.0`), decimals to a decimal, and
+/// amounts, positions and inventories into one inventory.
+#[derive(Default)]
+struct SumTotal {
+    inventory: Inventory,
+    number: Decimal,
+    has_positions: bool,
+    has_decimals: bool,
+    has_integers: bool,
+    has_booleans: bool,
+}
+
+impl SumTotal {
+    /// Add one row's value; `lot_total` gives a position's exact lot total
+    /// where the row still has its posting (#2430).
+    fn add(
+        &mut self,
+        value: Value,
+        lot_total: impl FnOnce(&Position) -> Option<Decimal>,
+    ) -> Result<(), QueryError> {
+        let overflow = |e: rustledger_core::OverflowError| QueryError::Evaluation(e.to_string());
+        match value {
+            Value::Amount(amt) => {
+                self.inventory
+                    .add(Position::simple(amt))
+                    .map_err(overflow)?;
+                self.has_positions = true;
+            }
+            Value::Position(pos) => {
+                let total = lot_total(&pos);
+                self.inventory
+                    .add_with_total(*pos, total)
+                    .map_err(overflow)?;
+                self.has_positions = true;
+            }
+            // bean-query's `SumInventory` adds each position of each
+            // inventory (`sum(balance)`); this was refused (#3606).
+            Value::Inventory(inv) => {
+                self.inventory.merge(&inv).map_err(overflow)?;
+                self.has_positions = true;
+            }
+            Value::Number(n) => {
+                // Python scale semantics, not `+=` — see
+                // `rustledger_core::add_python_scale`. A running total that
+                // passes through zero otherwise drops its scale and the
+                // column renders `0` where bean-query renders `0.00`.
+                self.number = rustledger_core::add_python_scale(self.number, n);
+                self.has_decimals = true;
+            }
+            Value::Integer(i) => {
+                self.number = rustledger_core::add_python_scale(self.number, Decimal::from(i));
+                self.has_integers = true;
+            }
+            // Python sums booleans as integers, so `sum(number > 0)` is a
+            // count of the rows where the comparison holds (#2214). Tracked
+            // apart from the numbers so a sum of booleans and positions
+            // leaves the booleans out, as it did.
+            Value::Boolean(b) => {
+                self.number =
+                    rustledger_core::add_python_scale(self.number, Decimal::from(u8::from(b)));
+                self.has_booleans = true;
+            }
+            Value::Null => {}
+            _ => {
+                return Err(QueryError::Type(
+                    "SUM requires numeric or position value".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The sum: an inventory if any amount, position or inventory was
+    /// summed (any plain numbers in it as `__NUMBER__`, and replaced by what
+    /// `realize` gives, if anything), else a decimal if any decimal was,
+    /// else an integer (booleans counting as one each, #2214), else NULL.
+    fn finish(
+        mut self,
+        realize: impl FnOnce() -> Result<Option<Inventory>, QueryError>,
+    ) -> Result<Value, QueryError> {
+        use rust_decimal::prelude::ToPrimitive;
+        let has_numbers = self.has_decimals || self.has_integers;
+        if self.has_positions {
+            if has_numbers && !self.number.is_zero() {
+                self.inventory
+                    .add(Position::simple(Amount::new(
+                        self.number,
+                        "__NUMBER__".to_string(),
+                    )))
+                    .map_err(|e| QueryError::Evaluation(e.to_string()))?;
+            }
+            if let Some(realized) = realize()? {
+                self.inventory = realized;
+            }
+            Ok(Value::Inventory(std::sync::Arc::new(self.inventory)))
+        } else if self.has_decimals {
+            Ok(Value::Number(self.number))
+        } else if self.has_integers || self.has_booleans {
+            // An integer, as bean-query's `SumInt` gives it. A sum of only
+            // booleans is one too, a count: bean-query computes the same
+            // number but PRINTS it as `TRUE`, its result column being typed
+            // from the argument; we match the value and not the rendering
+            // (#2214).
+            Ok(self
+                .number
+                .to_i64()
+                .map_or(Value::Number(self.number), Value::Integer))
+        } else {
+            // No values summed (all nulls)
+            Ok(Value::Null)
+        }
+    }
+}
+
 impl<'a> Executor<'a> {
     /// Whether `query` aggregates: a target holds an aggregate, or it has a
     /// `GROUP BY` or `HAVING`. Its rows are then groups, not one per source
@@ -697,6 +816,44 @@ impl<'a> Executor<'a> {
         realize_average_subsets(&subsets)
     }
 
+    /// Whether `func` is an aggregate given a number of arguments it does
+    /// not take ([`super::signatures::takes_argument_count`]).
+    fn is_aggregate_arity_mistake(func: &crate::ast::FunctionCall) -> bool {
+        Self::is_aggregate_function(&func.name)
+            && !super::signatures::takes_argument_count(&func.name, func.args.len())
+    }
+
+    /// bean-query's refusal of an aggregate given a number of arguments it
+    /// does not take, `no function matches "sum(int, int)" name and
+    /// argument types`, for a call the static check could not refuse
+    /// because an argument's type is not known before a row is read (a
+    /// column of a created table, `id`).
+    ///
+    /// Each argument is named by its value on the group's first row
+    /// (`evaluate`), as the evaluator names a scalar function's. A group of
+    /// no rows has no value to name an argument by, and an argument that
+    /// fails has none either; the refusal then keeps rledger's own words,
+    /// `invalid arguments for function SUM: does not take 2 argument(s)`.
+    fn aggregate_arity_refusal(
+        func: &crate::ast::FunctionCall,
+        evaluate: Option<impl Fn(&Expr) -> Result<Value, QueryError>>,
+    ) -> QueryError {
+        let args = evaluate.and_then(|evaluate| {
+            func.args
+                .iter()
+                .map(evaluate)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        });
+        match args {
+            Some(args) => Self::no_function_matches(&func.name, &args),
+            None => QueryError::InvalidArguments(
+                func.name.to_uppercase(),
+                format!("does not take {} argument(s)", func.args.len()),
+            ),
+        }
+    }
+
     pub(super) fn evaluate_aggregate_expr(
         &self,
         expr: &Expr,
@@ -708,6 +865,14 @@ impl<'a> Executor<'a> {
             }
             Expr::Subscript { operand, key } => {
                 Self::eval_subscript(&self.evaluate_aggregate_expr(operand, group)?, key)
+            }
+            Expr::Function(func) if Self::is_aggregate_arity_mistake(func) => {
+                Err(Self::aggregate_arity_refusal(
+                    func,
+                    group
+                        .first()
+                        .map(|ctx| |arg: &Expr| self.evaluate_expr(arg, ctx)),
+                ))
             }
             Expr::Function(func) => {
                 match super::UpperName::new(&func.name).as_str() {
@@ -743,13 +908,6 @@ impl<'a> Executor<'a> {
                                 "expected 1 argument".to_string(),
                             ));
                         }
-                        // Track whether we're summing plain numbers or amounts/positions
-                        let mut total_inventory = Inventory::new();
-                        let mut total_number = Decimal::ZERO;
-                        let mut has_positions = false;
-                        let mut has_numbers = false;
-                        let mut has_booleans = false;
-
                         // `sum(position)` adds each posting's lot with the
                         // exact total the posting carries, as booking does, so
                         // `cost()` of the sum reads what each lot cost, not
@@ -758,120 +916,39 @@ impl<'a> Executor<'a> {
                         // posting still has a `{{T}}` lot's total. Only the
                         // bare column: any other argument is a value.
                         let from_postings = Self::is_position_column(func);
-
+                        let mut total = SumTotal::default();
                         for ctx in group {
                             let val = self.evaluate_expr(&func.args[0], ctx)?;
-                            match val {
-                                Value::Amount(amt) => {
-                                    let pos = Position::simple(amt);
-                                    total_inventory
-                                        .add(pos)
-                                        .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                                    has_positions = true;
-                                }
-                                Value::Position(pos) => {
-                                    let total = from_postings
-                                        .then(|| {
-                                            rustledger_booking::posting_lot_total(
-                                                &ctx.transaction.postings[ctx.posting_index],
-                                                &pos.units,
-                                            )
-                                        })
-                                        .flatten();
-                                    total_inventory
-                                        .add_with_total(*pos, total)
-                                        .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                                    has_positions = true;
-                                }
-                                Value::Number(n) => {
-                                    // Python scale semantics, not `+=` — see
-                                    // `rustledger_core::add_python_scale`. A
-                                    // running total that passes through zero
-                                    // otherwise drops its scale and the column
-                                    // renders `0` where bean-query renders
-                                    // `0.00`.
-                                    total_number =
-                                        rustledger_core::add_python_scale(total_number, n);
-                                    has_numbers = true;
-                                }
-                                Value::Integer(i) => {
-                                    total_number = rustledger_core::add_python_scale(
-                                        total_number,
-                                        Decimal::from(i),
-                                    );
-                                    has_numbers = true;
-                                }
-                                // Python sums booleans as integers, so
-                                // `sum(number > 0)` is a count of the rows
-                                // where the comparison holds (#2214). Tracked
-                                // apart from `has_numbers` so
-                                // an all-boolean sum can come back as an
-                                // Integer rather than a Decimal.
-                                Value::Boolean(b) => {
-                                    total_number = rustledger_core::add_python_scale(
-                                        total_number,
-                                        Decimal::from(u8::from(b)),
-                                    );
-                                    has_booleans = true;
-                                }
-                                Value::Null => {}
-                                _ => {
-                                    return Err(QueryError::Type(
-                                        "SUM requires numeric or position value".to_string(),
-                                    ));
-                                }
-                            }
+                            total.add(val, |pos| {
+                                from_postings
+                                    .then(|| {
+                                        rustledger_booking::posting_lot_total(
+                                            &ctx.transaction.postings[ctx.posting_index],
+                                            &pos.units,
+                                        )
+                                    })
+                                    .flatten()
+                            })?;
                         }
-
-                        // Return appropriate type based on what was summed
-                        if has_positions {
-                            // If we have any amounts/positions, return as inventory
-                            // (also add any plain numbers as __NUMBER__ currency)
-                            if has_numbers && !total_number.is_zero() {
-                                total_inventory
-                                    .add(Position::simple(Amount::new(
-                                        total_number,
-                                        "__NUMBER__".to_string(),
-                                    )))
-                                    .map_err(|e| QueryError::Evaluation(e.to_string()))?;
+                        // Realize an AVERAGE-booked account through booking,
+                        // as one weighted-average pool per side: the journal
+                        // keeps the real per-lot costs, but the account's
+                        // balance pools them (matching its booking method).
+                        // Only the bare column, whose values are the
+                        // postings' own positions.
+                        //
+                        // When booking cannot realize the subset (a WHERE
+                        // that keeps a sale but not enough of what it sold
+                        // from), the plain sum stands, unmerged: exactly what
+                        // the postings add up to, rather than a pool that
+                        // netted a sale into a short.
+                        total.finish(|| {
+                            if from_postings && self.group_is_single_average_account(group) {
+                                Self::realize_average_group(group)
+                            } else {
+                                Ok(None)
                             }
-                            // Realize an AVERAGE-booked account through
-                            // booking, as one weighted-average pool per side:
-                            // the journal keeps the real per-lot costs, but
-                            // the account's balance pools them (matching its
-                            // booking method). Only the bare column, whose
-                            // values are the postings' own positions.
-                            //
-                            // When booking cannot realize the subset (a WHERE
-                            // that keeps a sale but not enough of what it
-                            // sold from), the plain sum stands, unmerged:
-                            // exactly what the postings add up to, rather
-                            // than a pool that netted a sale into a short.
-                            if from_postings
-                                && self.group_is_single_average_account(group)
-                                && let Some(realized) = Self::realize_average_group(group)?
-                            {
-                                total_inventory = realized;
-                            }
-                            Ok(Value::Inventory(std::sync::Arc::new(total_inventory)))
-                        } else if has_numbers {
-                            // Pure number sum - return as Number
-                            Ok(Value::Number(total_number))
-                        } else if has_booleans {
-                            // An all-boolean sum is a count, so it is an
-                            // Integer. bean-query computes the same number but
-                            // PRINTS it as `TRUE`: its result column is typed
-                            // from the argument, so the integer goes through
-                            // the boolean formatter. We match the value and not
-                            // the rendering (#2214).
-                            use rust_decimal::prelude::ToPrimitive;
-                            Ok(total_number
-                                .to_i64()
-                                .map_or(Value::Number(total_number), Value::Integer))
-                        } else {
-                            // No values summed (all nulls)
-                            Ok(Value::Null)
-                        }
+                        })
                     }
                     "FIRST" => {
                         if func.args.len() != 1 {
@@ -1276,6 +1353,14 @@ impl<'a> Executor<'a> {
                 &self.evaluate_aggregate_table_expr(operand, group, column_map)?,
                 key,
             ),
+            Expr::Function(func) if Self::is_aggregate_arity_mistake(func) => {
+                Err(Self::aggregate_arity_refusal(
+                    func,
+                    group
+                        .first()
+                        .map(|row| |arg: &Expr| self.evaluate_subquery_expr(arg, *row, column_map)),
+                ))
+            }
             Expr::Function(func) => {
                 match super::UpperName::new(&func.name).as_str() {
                     "COUNT" => {
@@ -1310,12 +1395,6 @@ impl<'a> Executor<'a> {
                                 "expected 1 argument".to_string(),
                             ));
                         }
-                        let mut total_inventory = Inventory::new();
-                        let mut total_number = Decimal::ZERO;
-                        let mut has_positions = false;
-                        let mut has_numbers = false;
-                        let mut has_booleans = false;
-
                         // A row read from a posting keeps it (`RowOrigin`,
                         // #2442), so `sum()` of a column holding the posting's
                         // `position` records the lot's exact total as the
@@ -1325,96 +1404,19 @@ impl<'a> Executor<'a> {
                             [Expr::Column(column)] => Some(column.as_str()),
                             _ => None,
                         };
-
+                        let mut total = SumTotal::default();
                         for &row in group {
                             let val =
                                 self.evaluate_subquery_expr(&func.args[0], row, column_map)?;
-                            match val {
-                                Value::Amount(amt) => {
-                                    total_inventory
-                                        .add(Position::simple(amt))
-                                        .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                                    has_positions = true;
-                                }
-                                Value::Position(pos) => {
-                                    let total = column
-                                        .and_then(|c| self.row_posting(row, column_map, c))
-                                        .and_then(|posting| {
-                                            rustledger_booking::posting_lot_total(
-                                                posting, &pos.units,
-                                            )
-                                        });
-                                    total_inventory
-                                        .add_with_total(*pos, total)
-                                        .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                                    has_positions = true;
-                                }
-                                Value::Number(n) => {
-                                    // Python scale semantics, not `+=` — see
-                                    // `rustledger_core::add_python_scale`. A
-                                    // running total that passes through zero
-                                    // otherwise drops its scale and the column
-                                    // renders `0` where bean-query renders
-                                    // `0.00`.
-                                    total_number =
-                                        rustledger_core::add_python_scale(total_number, n);
-                                    has_numbers = true;
-                                }
-                                Value::Integer(i) => {
-                                    total_number = rustledger_core::add_python_scale(
-                                        total_number,
-                                        Decimal::from(i),
-                                    );
-                                    has_numbers = true;
-                                }
-                                // Python sums booleans as integers, so
-                                // `sum(number > 0)` is a count of the rows
-                                // where the comparison holds (#2214). Tracked
-                                // apart from `has_numbers` so
-                                // an all-boolean sum can come back as an
-                                // Integer rather than a Decimal.
-                                Value::Boolean(b) => {
-                                    total_number = rustledger_core::add_python_scale(
-                                        total_number,
-                                        Decimal::from(u8::from(b)),
-                                    );
-                                    has_booleans = true;
-                                }
-                                Value::Null => {}
-                                _ => {
-                                    return Err(QueryError::Type(
-                                        "SUM requires numeric or position value".to_string(),
-                                    ));
-                                }
-                            }
+                            total.add(val, |pos| {
+                                column
+                                    .and_then(|c| self.row_posting(row, column_map, c))
+                                    .and_then(|posting| {
+                                        rustledger_booking::posting_lot_total(posting, &pos.units)
+                                    })
+                            })?;
                         }
-
-                        if has_positions {
-                            if has_numbers && !total_number.is_zero() {
-                                total_inventory
-                                    .add(Position::simple(Amount::new(
-                                        total_number,
-                                        "__NUMBER__".to_string(),
-                                    )))
-                                    .map_err(|e| QueryError::Evaluation(e.to_string()))?;
-                            }
-                            Ok(Value::Inventory(std::sync::Arc::new(total_inventory)))
-                        } else if has_numbers {
-                            Ok(Value::Number(total_number))
-                        } else if has_booleans {
-                            // An all-boolean sum is a count, so it is an
-                            // Integer. bean-query computes the same number but
-                            // PRINTS it as `TRUE`: its result column is typed
-                            // from the argument, so the integer goes through
-                            // the boolean formatter. We match the value and not
-                            // the rendering (#2214).
-                            use rust_decimal::prelude::ToPrimitive;
-                            Ok(total_number
-                                .to_i64()
-                                .map_or(Value::Number(total_number), Value::Integer))
-                        } else {
-                            Ok(Value::Null)
-                        }
+                        total.finish(|| Ok(None))
                     }
                     "FIRST" => {
                         if func.args.len() != 1 {

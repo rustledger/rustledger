@@ -267,22 +267,35 @@ fn an_overflowing_cost_fails_only_the_query_that_reads_it() {
 }
 
 /// Whether a value fails is the outer query's business: `weight` or `cost` of a column that is no
-/// position fails only for a row the outer query reads, and with the error
-/// it gives without a subquery, not for rows its WHERE drops.
+/// position, and whose type is not known before a row is read (`id`), fails
+/// only for a row the outer query reads, and with the error it gives without
+/// a subquery, not for rows its WHERE drops. A column whose type is known
+/// (`account`, a `str`) is refused before any row is read, as bean-query
+/// refuses it (#3606).
 #[test]
 fn a_failing_value_fails_only_for_a_row_the_outer_query_reads() {
     let directives = booked(LEDGER);
     for function in ["weight", "cost"] {
-        for inner in ["SELECT account", "SELECT account FROM #postings"] {
+        for inner in ["SELECT account, id", "SELECT account, id FROM #postings"] {
             let filtered = run(
                 &directives,
-                &format!("SELECT {function}(account) FROM ({inner}) WHERE account = 'none'"),
+                &format!("SELECT {function}(id) FROM ({inner}) WHERE account = 'none'"),
             )
             .unwrap_or_else(|e| panic!("{function}, {inner}: {e}"));
             assert!(filtered.1.is_empty(), "{function}, {inner}");
             let err = run(
                 &directives,
-                &format!("SELECT {function}(account) FROM ({inner})"),
+                &format!("SELECT {function}(id) FROM ({inner})"),
+            )
+            .expect_err("an id is not a position");
+            assert_eq!(
+                err,
+                format!(r#"no function matches "{function}(int)" name and argument types"#),
+                "{function}, {inner}"
+            );
+            let err = run(
+                &directives,
+                &format!("SELECT {function}(account) FROM ({inner}) WHERE account = 'none'"),
             )
             .expect_err("an account is not a position");
             assert_eq!(

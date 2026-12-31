@@ -92,7 +92,7 @@ fn test_no_function_matches_wrong_arity() {
 }
 
 /// A known function given an argument of a type it does not take: refused
-/// when the call is evaluated.
+/// before any row is read (#3606).
 #[test]
 fn test_no_function_matches_wrong_type() {
     assert_refused(&[

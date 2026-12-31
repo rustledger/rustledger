@@ -46,11 +46,23 @@ impl Executor<'_> {
         match filter {
             Expr::Function(func) => {
                 if func.name.to_uppercase().as_str() == "HAS_ACCOUNT" {
+                    // A wrong count is refused as bean-query refuses it,
+                    // `no function matches "has_account(str, str)" name and
+                    // argument types`. The static check does so when every
+                    // argument is typed; a bare word (`has_account(Cash)`) is
+                    // not, being no column, so it is named here as the
+                    // pattern it spells, a `str`, and every other argument
+                    // by its value.
                     if func.args.len() != 1 {
-                        return Err(QueryError::InvalidArguments(
-                            "has_account".to_string(),
-                            "expected 1 argument".to_string(),
-                        ));
+                        let args = func
+                            .args
+                            .iter()
+                            .map(|arg| match (arg, self.evaluate_expr(arg, &ctx())) {
+                                (Expr::Column(word), Err(_)) => Ok(Value::String(word.clone())),
+                                (_, value) => value,
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Err(Self::no_function_matches(&func.name, &args));
                     }
                     let pattern = match &func.args[0] {
                         Expr::Literal(Literal::String(s)) => s.value().to_string(),
@@ -898,8 +910,8 @@ fn static_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> 
 /// only for `count` too.
 ///
 /// So is a call bean-query has no function for, see [`refuse_call`]: an
-/// unknown name, a number of arguments the function does not take, or an
-/// aggregate of arguments of types it does not take.
+/// unknown name, a number of arguments the function does not take, or
+/// arguments of types it does not take.
 ///
 /// The expressions are judged as bean-query compiles them, each one's
 /// operands before it, so a query wrong in two places fails with the error
@@ -1164,32 +1176,32 @@ fn comparison_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static s
 /// Refuse a call bean-query has no function for, before any row is read,
 /// as its compiler does (`_function`): `no function matches "dect(bool,
 /// bool)" name and argument types`
-/// ([`super::signatures::no_function_matches`]).
+/// ([`super::signatures::no_function_matches`]), naming each argument's
+/// static type ([`comparison_type`]).
 ///
-/// Only where rledger's evaluator refuses the call too, so that nothing it
-/// answers is refused here:
+/// Refused: a name [`super::signatures::FUNCTIONS`] does not have, a number
+/// of arguments the function does not take
+/// ([`super::signatures::takes_argument_count`]), and arguments of types
+/// none of its signatures takes ([`super::signatures::has_signature`]),
+/// rledger's own (`number(position)`, `joinstr(str, int)`) included. Each
+/// argument's type must be known here; a call with one that is not (a
+/// column of a created table, `id`) is left to run, where the evaluator
+/// refuses it in the same words
+/// ([`Executor::evaluate_function_on_values`]).
 ///
-/// * a name [`super::signatures::FUNCTIONS`] does not have (the evaluator
-///   dispatches exactly those names);
-/// * a number of arguments the function does not take
-///   ([`super::signatures::takes_argument_count`]);
-/// * an aggregate's arguments of types none of its signatures takes, unless
-///   one is `NULL` or an untyped metadata value (`object`), which the
-///   aggregates read per row (`sum(meta('n'))` sums the numbers, where
-///   bean-query refuses `sum(object)`).
+/// Not refused: a call of a number of arguments the function takes, one of
+/// them `NULL` or an untyped metadata value (`object`). bean-query refuses
+/// these (`length(nonetype)`, `sum(object)`); rledger reads such an
+/// argument by its value on each row, so `sum(meta('n'))` sums the numbers
+/// and `length(NULL)` is NULL (compatibility.md Q-42).
 ///
 /// `test_static_call_refusals_are_refused_by_the_evaluator` holds the
-/// evaluator to the first two. Each argument's type must be known here
-/// ([`comparison_type`]). Any other function's call on arguments it does
-/// not take is left to run, where it is refused in the same words
-/// ([`Executor::evaluate_function_on_values`]): rledger takes more types
-/// than the signatures list for some (`number(position)`, `value(amount)`).
+/// evaluator to this: every count and every combination of argument types it
+/// samples that this refuses, the evaluator refuses too, so a metadata value
+/// of a refused type is refused when its row is read.
 fn refuse_call(call: &crate::ast::FunctionCall, typing: &Typing<'_, '_>) -> Option<QueryError> {
     use super::signatures::{has_signature, no_function_matches, takes_argument_count};
     let takes_count = takes_argument_count(&call.name, call.args.len());
-    if takes_count && !Executor::is_aggregate_function(&call.name) {
-        return None;
-    }
     let args = call
         .args
         .iter()

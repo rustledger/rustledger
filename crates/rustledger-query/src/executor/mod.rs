@@ -3295,7 +3295,7 @@ impl<'a> Executor<'a> {
                     match v {
                         Value::String(s) => parts.push(s.clone()),
                         Value::StringSet(ss) | Value::StringList(ss) => {
-                            parts.extend(ss.iter().cloned())
+                            parts.extend(ss.iter().cloned());
                         }
                         Value::Null => {}
                         other => parts.push(Self::value_to_string(other)),

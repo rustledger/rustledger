@@ -209,11 +209,11 @@ pub struct Args {
     #[arg(long)]
     pub amount_format: Option<String>,
 
-    /// Debit column (for separate debit/credit columns)
+    /// Debit column name or index (for separate debit/credit columns)
     #[arg(long)]
     pub debit_column: Option<String>,
 
-    /// Credit column (for separate debit/credit columns)
+    /// Credit column name or index (for separate debit/credit columns)
     #[arg(long)]
     pub credit_column: Option<String>,
 
@@ -2267,11 +2267,21 @@ fn run_with_ledgers<W: Write>(
             }
 
             if let Some(debit) = &args.debit_column {
-                builder = builder.debit_column(debit);
+                builder = apply_column(
+                    builder,
+                    debit,
+                    CsvConfigBuilder::debit_column_index,
+                    |b, n| b.debit_column(n),
+                );
             }
 
             if let Some(credit) = &args.credit_column {
-                builder = builder.credit_column(credit);
+                builder = apply_column(
+                    builder,
+                    credit,
+                    CsvConfigBuilder::credit_column_index,
+                    |b, n| b.credit_column(n),
+                );
             }
 
             if let Some(locale) = &args.amount_locale {
@@ -3146,6 +3156,41 @@ preprocess = ["cat", "{input}"]
     }
 
     #[test]
+    fn test_cli_numeric_debit_credit_args_extract_by_index() {
+        // #3589: --debit-column/--credit-column take a 0-based index too.
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("card.csv");
+        std::fs::write(
+            &path,
+            "2024-01-15,Coffee,4.50,\n2024-01-20,Payment,,250.00\n",
+        )
+        .unwrap();
+
+        let args = Args::parse_from([
+            "extract",
+            "--no-header",
+            "--currency",
+            "USD",
+            "--date-column",
+            "0",
+            "--narration-column",
+            "1",
+            "--debit-column",
+            "2",
+            "--credit-column",
+            "3",
+            path.to_str().unwrap(),
+        ]);
+        let mut out = Vec::new();
+        run_with_writer(&args, &path, &mut out, None, &mut std::io::sink()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+
+        assert!(text.contains("-4.50 USD"), "debit by index: {text}");
+        assert!(text.contains("250.00 USD"), "credit by index: {text}");
+    }
+
+    #[test]
     fn test_load_importers_config_invalid_toml() {
         let (_dir, path) = write_temp_config("this is not valid toml [[[");
         assert!(load_importers_config(&path).is_err());
@@ -3310,7 +3355,7 @@ preprocess = ["cat", "{input}"]
             transaction_id_column: None,
             debit_column: Some(toml::Value::String("Debit".to_string())),
             credit_column: Some(toml::Value::String("Credit".to_string())),
-            secondary_date_column: Some("Settle Date".to_string()),
+            secondary_date_column: Some(toml::Value::String("Settle Date".to_string())),
             secondary_date_format: None,
             secondary_date_key: None,
             time_zone: None,

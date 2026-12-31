@@ -288,7 +288,7 @@ Assets:Bank                                              687.50    USD       687
 Assets:Brokerage:AAPL                                         2   AAPL       300.00    USD
 ```
 
-The report lists units and cost basis, one row per account, commodity and cost currency (bean-query's `GROUP BY account, currency, cost_currency`): lots of one commodity bought in EUR and in USD are two rows, and units held without a cost are a row of their own, their cost basis the units themselves. Units keep the decimal places they have (25.5 shares stay `25.5` even when the ledger mostly writes whole shares); the cost basis is shown at the display precision. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
+The report lists units and cost basis for the Assets and Liabilities accounts, as Fava's holdings report does (a short option held in Liabilities is a row with negative units and cost basis; Assets rows come first, whatever the roots are named), one row per account, commodity and cost currency (bean-query's `GROUP BY account, currency, cost_currency`): lots of one commodity bought in EUR and in USD are two rows, and units held without a cost are a row of their own, their cost basis the units themselves. Units keep the decimal places they have (25.5 shares stay `25.5` even when the ledger mostly writes whole shares); the cost basis is shown at the display precision. For market value at the latest price, query it: `rledger query ledger.beancount "SELECT account, sum(value(position)) GROUP BY account"`.
 
 ### Investment Returns
 

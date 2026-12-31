@@ -3,7 +3,7 @@
 use super::{NumberFormats, OutputFormat, csv_escape, json_escape, push_padded};
 use anyhow::{Result, anyhow};
 use rust_decimal::Decimal;
-use rustledger_core::{Currency, DisplayContext};
+use rustledger_core::{AccountTypeKind, Currency, DisplayContext};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -16,6 +16,13 @@ use std::io::Write;
 /// held at costs in different currencies are separate rows, never one sum of
 /// numbers in different currencies (#3458). A position held without a cost
 /// is its own row, its cost basis the units themselves.
+///
+/// Assets and Liabilities accounts are listed, as Fava's holdings report
+/// lists them (`WHERE account_sortkey(account) ~ "^[01]"`): a position at
+/// cost in Liabilities (a short option) is a row with its negative units and
+/// cost basis (#3578). Rows are in Fava's `ORDER BY account_sortkey(account)`
+/// order, every Assets account before every Liabilities account, whatever
+/// the two roots are named.
 ///
 /// # Errors
 ///
@@ -33,9 +40,11 @@ pub(super) fn report_holdings<W: Write>(
     let overflow = |currency: &str| {
         anyhow!("the holdings report's {currency} total is too large to represent")
     };
-    // account -> (units currency, cost currency) -> units. `None` is a
-    // position held without a cost.
-    let mut holdings: BTreeMap<&rustledger_core::Account, BTreeMap<_, Decimal>> = BTreeMap::new();
+    // (account sort index, account) -> (units currency, cost currency) ->
+    // units. `None` is a position held without a cost. The sort index puts
+    // the Assets rows before the Liabilities rows under renamed roots too.
+    let mut holdings: BTreeMap<(u8, &rustledger_core::Account), BTreeMap<_, Decimal>> =
+        BTreeMap::new();
     // The cost basis of each costed row: (account, units currency) -> cost
     // currency -> total, from the canonical (checked) `Inventory::book_value`.
     let mut book_values = BTreeMap::new();
@@ -45,11 +54,17 @@ pub(super) fn report_holdings<W: Write>(
         {
             continue;
         }
-        // Configured Assets root, not a hardcoded prefix (L5).
-        if account_types.kind(account) != Some(rustledger_core::AccountTypeKind::Assets) {
+        // The configured Assets and Liabilities roots, not hardcoded
+        // prefixes (L5): Fava's `account_sortkey(account) ~ "^[01]"`.
+        if !matches!(
+            account_types.kind(account),
+            Some(AccountTypeKind::Assets | AccountTypeKind::Liabilities)
+        ) {
             continue;
         }
-        let rows = holdings.entry(account).or_default();
+        let rows = holdings
+            .entry((account_types.sort_index(account), account))
+            .or_default();
         for position in inventory.positions() {
             let units = &position.units;
             let cost_currency: Option<&Currency> = position.cost.as_ref().map(|c| &c.currency);
@@ -75,7 +90,7 @@ pub(super) fn report_holdings<W: Write>(
     // display precision.
     let mut formats = NumberFormats::new(ctx);
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
-    for (account, held) in &holdings {
+    for (&(_, account), held) in &holdings {
         for (&(currency, cost_currency), units) in held {
             if units.is_zero() {
                 continue;
@@ -85,7 +100,7 @@ pub(super) fn report_holdings<W: Write>(
             let (cost_basis, cost_currency) = match cost_currency {
                 Some(cost_currency) => {
                     let total = book_values
-                        .get(&(*account, currency))
+                        .get(&(account, currency))
                         .and_then(|totals| totals.get(cost_currency))
                         .copied()
                         .ok_or_else(|| overflow(cost_currency))?;

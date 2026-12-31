@@ -228,9 +228,9 @@ fn test_repr_matches_bean_query() {
             "SELECT repr(entry_meta('nn')), repr(entry_meta('ss')), repr(entry_meta('dd')) \
              WHERE date = 2024-01-02"
         ),
-        // A whole-number metadata value is an integer to rledger's parser,
-        // `12`, where beancount 3 parses `Decimal('12')` (Q-32).
-        "12|'abc'|datetime.date(2024, 1, 5)"
+        // A whole-number metadata value is a decimal, as beancount 3 parses
+        // it and bean-query 0.2.0 prints it (#3591). It was `12`.
+        "Decimal('12')|'abc'|datetime.date(2024, 1, 5)"
     );
     // Typed `str`, as there.
     refused("SELECT repr(number) = 1", "equal(str, int)");

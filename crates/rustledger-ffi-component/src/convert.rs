@@ -72,12 +72,13 @@ fn meta_value_from_core(v: &MetaValue) -> wit::MetaValue {
         MetaValue::Link(l) => wit::MetaValue::Text(l.to_string()),
         MetaValue::Date(d) => wit::MetaValue::Text(d.to_string()),
         // `number`, not `text`: the return path (`json_from_meta_value` →
-        // `json_to_meta_value`) restores an integral number as
-        // `MetaValue::Int`, so an integer round-trips the session/builder
-        // boundary intact. As `text` it came back as a STRING — a session
-        // round-trip turned `precision: 4` into `precision: "4"`, quoting
-        // every integer metadata value in re-rendered ledger text and
-        // breaking commodity-precision handling in `session.format` (#1766).
+        // `json_to_meta_value`) restores it as a number (`MetaValue::Number`,
+        // which the parser also gives `kk: 4` since #3591), so it stays a
+        // number across the session/builder boundary. As `text` it came back
+        // as a STRING — a session round-trip turned `precision: 4` into
+        // `precision: "4"`, quoting every integer metadata value in
+        // re-rendered ledger text and breaking commodity-precision handling
+        // in `session.format` (#1766).
         MetaValue::Int(i) => wit::MetaValue::Number(i.to_string()),
         MetaValue::Number(n) => wit::MetaValue::Number(n.to_string()),
         MetaValue::Bool(b) => wit::MetaValue::Boolean(*b),

@@ -4026,7 +4026,7 @@ fn value_tokens_to_meta<T: TokenView>(tokens: &[T], start: usize) -> Option<Valu
                     i + 2,
                 ));
             }
-            number_meta_value(t.text(), decimal)
+            MetaValue::Number(decimal)
         }
         crate::SyntaxKind::DATE => MetaValue::Date(parse_date_token(t.text())?),
         crate::SyntaxKind::ACCOUNT => MetaValue::Account(Account::new(t.text())),
@@ -4050,8 +4050,8 @@ fn value_tokens_to_meta<T: TokenView>(tokens: &[T], start: usize) -> Option<Valu
 /// and `0 USD`.
 ///
 /// Returns `None` when the run is not an expression: a lone, optionally
-/// negated, `NUMBER` keeps the literal path so its `Int` vs `Number` spelling
-/// is unchanged.
+/// negated, `NUMBER` keeps the literal path, which keeps the literal's
+/// scale (`5.00` stays `5.00`).
 fn arithmetic_meta_value<T: TokenView>(tokens: &[T], start: usize) -> Option<ValueGroup> {
     use crate::SyntaxKind as K;
     if !matches!(
@@ -4102,8 +4102,8 @@ fn arithmetic_meta_value<T: TokenView>(tokens: &[T], start: usize) -> Option<Val
     };
     let value = match currency {
         Some(c) => MetaValue::Amount(Amount::new(value, Currency::new(c.text()))),
-        // Render the RESULT to decide Int vs Number, as the metadata path does.
-        None => number_meta_value(&value.to_string(), value),
+        // Every metadata number is a `Decimal` in beancount, whole or not (#3591).
+        None => MetaValue::Number(value),
     };
     Some(ValueGroup::Value(value, end))
 }
@@ -4424,8 +4424,8 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
     }
     // Arithmetic override, mirroring the cost-spec fix. Only when the value
     // region really is an expression; a bare number keeps the latch above and
-    // its `Int` vs `Number` discrimination, which is archived (cache v11) and
-    // must not shift for ordinary metadata.
+    // the literal as written (its scale), which must not shift for ordinary
+    // metadata.
     //
     // The sign is NOT reapplied on this path: a leading MINUS is part of the
     // expression the evaluator already consumed, so `minus` would double it.
@@ -4455,10 +4455,9 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
         if let Some(c) = currency_t {
             return MetaValue::Amount(Amount::new(dec, Currency::new(c)));
         }
-        // Render the RESULT to decide Int vs Number, so `2 * 3` is Int(6) —
-        // what beancount reports — rather than inheriting the first operand's
-        // spelling.
-        return number_meta_value(&dec.to_string(), dec);
+        // A number is `Number` whole or not: beancount 3.2.3 loads `kk: 12`
+        // and `kk: 2 * 3` as `Decimal('12')` and `Decimal('6')` (#3591).
+        return MetaValue::Number(dec);
     }
     if let Some(nt) = number_t
         && let Some(mut dec) = parse_decimal_token(nt)
@@ -4469,7 +4468,7 @@ pub(super) fn meta_value_from_tokens(tokens: impl Iterator<Item = impl TokenView
         if let Some(c) = currency_t {
             return MetaValue::Amount(Amount::new(dec, Currency::new(c)));
         }
-        return number_meta_value(nt, dec);
+        return MetaValue::Number(dec);
     }
     if let Some(dt) = date_t
         && let Some(date) = parse_date_token(dt)
@@ -7594,26 +7593,6 @@ fn parse_decimal_token_general(text: &str) -> Option<Decimal> {
     (!(value.is_zero() && written_non_zero)).then_some(value)
 }
 
-/// Choose `Int` vs `Number` for a numeric metadata literal.
-///
-/// Beancount represents integer metadata (`key: 42`) as an int and decimal
-/// metadata (`key: 42.0`) as a `Decimal`. `text` is the original (unsigned)
-/// NUMBER token: a literal with no `.` or exponent that fits in `i64` becomes
-/// `Int`; decimals, exponents, and out-of-range integers stay `Number`. `value`
-/// is the parsed (and sign-applied) magnitude. (Thousands-separator commas are
-/// irrelevant to integer-ness, so they aren't stripped before the check.)
-pub(super) fn number_meta_value(text: &str, value: Decimal) -> MetaValue {
-    use rust_decimal::prelude::ToPrimitive;
-    if !text.contains('.')
-        && !text.contains('e')
-        && !text.contains('E')
-        && let Some(i) = value.to_i64()
-    {
-        return MetaValue::Int(i);
-    }
-    MetaValue::Number(value)
-}
-
 // ---- Span helpers ----------------------------------------------
 
 /// Convert a CST node's [`rowan::TextRange`] (relative to the
@@ -8220,8 +8199,8 @@ mod tests {
         );
         assert_eq!(
             open.meta.get("number"),
-            // Unquoted integer metadata is now `Int`, not `Number`.
-            Some(&MetaValue::Int(42))
+            // A whole number is a `Number`, beancount's `Decimal` (#3591).
+            Some(&MetaValue::Number(rust_decimal_macros::dec!(42)))
         );
     }
 
@@ -8389,37 +8368,11 @@ mod tests {
         assert_eq!(c.values.len(), 4);
         assert!(matches!(c.values[0], MetaValue::Account(_)));
         assert_eq!(c.values[1], MetaValue::Bool(true));
-        assert_eq!(c.values[2], MetaValue::Int(42));
+        assert_eq!(
+            c.values[2],
+            MetaValue::Number(rust_decimal_macros::dec!(42))
+        );
         assert!(matches!(c.values[3], MetaValue::Date(_)));
-    }
-
-    #[test]
-    fn number_meta_value_int_vs_decimal_discriminator() {
-        use rust_decimal_macros::dec;
-        // Integer literals -> Int (the token text is unsigned; `value` carries
-        // the sign, e.g. `precision: -1` parses the token "1" with value -1).
-        assert_eq!(number_meta_value("42", dec!(42)), MetaValue::Int(42));
-        assert_eq!(number_meta_value("0", dec!(0)), MetaValue::Int(0));
-        assert_eq!(number_meta_value("1", dec!(-1)), MetaValue::Int(-1));
-        // Decimal point -> Number.
-        assert_eq!(
-            number_meta_value("42.0", dec!(42.0)),
-            MetaValue::Number(dec!(42.0))
-        );
-        // Exponent -> Number. The lexer doesn't currently emit exponent NUMBER
-        // tokens, so this isn't reachable from real input today; it pins the
-        // helper's `e`/`E` guard against a future lexer that does.
-        assert_eq!(
-            number_meta_value("1e3", dec!(1000)),
-            MetaValue::Number(dec!(1000))
-        );
-        // i64 overflow stays Number (within Decimal's range).
-        let huge = "99999999999999999999999999";
-        let huge_dec = Decimal::from_str_exact(huge).unwrap();
-        assert_eq!(
-            number_meta_value(huge, huge_dec),
-            MetaValue::Number(huge_dec)
-        );
     }
 
     #[test]
@@ -10308,7 +10261,7 @@ mod tests {
         let got = |k: &str| meta.get(k).cloned().unwrap_or(MetaValue::None);
 
         assert_eq!(got("str"), MetaValue::String("hello".into()));
-        assert_eq!(got("num"), MetaValue::Int(42));
+        assert_eq!(got("num"), MetaValue::Number(rust_decimal_macros::dec!(42)));
         assert_eq!(
             got("amt"),
             MetaValue::Amount(Amount::new(rust_decimal_macros::dec!(42), "USD"))
@@ -10337,7 +10290,7 @@ mod tests {
         let got = |k: &str| meta.get(k).cloned().unwrap_or(MetaValue::None);
 
         assert_eq!(got("ss"), MetaValue::String("one".into()));
-        assert_eq!(got("nn"), MetaValue::Int(1));
+        assert_eq!(got("nn"), MetaValue::Number(rust_decimal_macros::dec!(1)));
         assert_eq!(got("dd"), MetaValue::Date(naive_date(2024, 6, 1).unwrap()));
         assert_eq!(got("aa"), MetaValue::Account(Account::new("Assets:First")));
         assert_eq!(got("bb"), MetaValue::Bool(true), "TRUE came first");
@@ -10364,7 +10317,10 @@ mod tests {
         let meta = meta_of("  neg: -42\n  negamt: -42 USD\n  after: 42 - 1\n");
         let got = |k: &str| meta.get(k).cloned().unwrap_or(MetaValue::None);
 
-        assert_eq!(got("neg"), MetaValue::Int(-42));
+        assert_eq!(
+            got("neg"),
+            MetaValue::Number(rust_decimal_macros::dec!(-42))
+        );
         assert_eq!(
             got("negamt"),
             MetaValue::Amount(Amount::new(rust_decimal_macros::dec!(-42), "USD")),
@@ -10372,7 +10328,7 @@ mod tests {
         );
         assert_eq!(
             got("after"),
-            MetaValue::Int(41),
+            MetaValue::Number(rust_decimal_macros::dec!(41)),
             "an expression in a metadata value is evaluated, matching beancount"
         );
     }
@@ -10420,7 +10376,7 @@ mod tests {
         assert_eq!(
             custom_values("2024-01-15 custom \"b\" -42 #tag ^link 2024-06-01 Assets:B\n"),
             vec![
-                MetaValue::Int(-42),
+                MetaValue::Number(rust_decimal_macros::dec!(-42)),
                 MetaValue::Date(naive_date(2024, 6, 1).unwrap()),
                 MetaValue::Account(Account::new("Assets:B")),
             ],
@@ -10497,7 +10453,10 @@ mod tests {
 
         assert_eq!(
             custom_values("2024-01-15 custom \"b\" \"x\" 42\n"),
-            vec![MetaValue::String("x".into()), MetaValue::Int(42)],
+            vec![
+                MetaValue::String("x".into()),
+                MetaValue::Number(rust_decimal_macros::dec!(42))
+            ],
             "the FIRST string is the type name; a later one IS a value"
         );
 
@@ -10505,13 +10464,16 @@ mod tests {
         // stall. Both positions matter: before any value, and between two.
         assert_eq!(
             custom_values("2024-01-15 custom \"b\" * 42\n"),
-            vec![MetaValue::Int(42)],
+            vec![MetaValue::Number(rust_decimal_macros::dec!(42))],
             "a non-value token before the first value is stepped over"
         );
         // Not `42 * 7`: that is one expression, evaluated to 294 (#2806).
         assert_eq!(
             custom_values("2024-01-15 custom \"b\" 42 ~ 7\n"),
-            vec![MetaValue::Int(42), MetaValue::Int(7)],
+            vec![
+                MetaValue::Number(rust_decimal_macros::dec!(42)),
+                MetaValue::Number(rust_decimal_macros::dec!(7))
+            ],
             "and between two values"
         );
     }
@@ -10540,10 +10502,22 @@ mod tests {
                 "2024-01-01 custom \"m\" 10 - 5 USD\n",
                 vec![amount(dec!(5), "USD")],
             ),
-            ("2024-01-01 custom \"f\" 10 -5\n", vec![MetaValue::Int(5)]),
-            ("2024-01-01 custom \"j\" 2 * 3\n", vec![MetaValue::Int(6)]),
-            ("2024-01-01 custom \"n\" 3 * -2\n", vec![MetaValue::Int(-6)]),
-            ("2024-01-01 custom \"p\" -(2+3)\n", vec![MetaValue::Int(-5)]),
+            (
+                "2024-01-01 custom \"f\" 10 -5\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(5))],
+            ),
+            (
+                "2024-01-01 custom \"j\" 2 * 3\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(6))],
+            ),
+            (
+                "2024-01-01 custom \"n\" 3 * -2\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(-6))],
+            ),
+            (
+                "2024-01-01 custom \"p\" -(2+3)\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(-5))],
+            ),
             (
                 "2024-01-01 custom \"h\" (1+2) USD\n",
                 vec![amount(dec!(3), "USD")],
@@ -10553,7 +10527,7 @@ mod tests {
                 vec![
                     amount(dec!(-2.5), "USD"),
                     MetaValue::String("x".into()),
-                    MetaValue::Int(6),
+                    MetaValue::Number(rust_decimal_macros::dec!(6)),
                 ],
             ),
             (
@@ -10566,12 +10540,18 @@ mod tests {
             ),
             (
                 "2024-01-01 custom \"s\" 1 + 2 + 3 EUR 4\n",
-                vec![amount(dec!(6), "EUR"), MetaValue::Int(4)],
+                vec![
+                    amount(dec!(6), "EUR"),
+                    MetaValue::Number(rust_decimal_macros::dec!(4)),
+                ],
             ),
             // Unchanged: separate numbers stay separate values.
             (
                 "2024-01-01 custom \"i\" 10 5\n",
-                vec![MetaValue::Int(10), MetaValue::Int(5)],
+                vec![
+                    MetaValue::Number(rust_decimal_macros::dec!(10)),
+                    MetaValue::Number(rust_decimal_macros::dec!(5)),
+                ],
             ),
         ] {
             // Both trees, which must agree (asserted by the helper).
@@ -10648,12 +10628,12 @@ mod tests {
     fn test_pushmeta_value_evaluates_arithmetic() {
         use rust_decimal_macros::dec;
         for (value, want) in [
-            ("1+2", MetaValue::Int(3)),
-            ("(1+2)", MetaValue::Int(3)),
-            ("2*3", MetaValue::Int(6)),
+            ("1+2", MetaValue::Number(rust_decimal_macros::dec!(3))),
+            ("(1+2)", MetaValue::Number(rust_decimal_macros::dec!(3))),
+            ("2*3", MetaValue::Number(rust_decimal_macros::dec!(6))),
             ("10/4", MetaValue::Number(dec!(2.5))),
-            ("1-2", MetaValue::Int(-1)),
-            ("--1", MetaValue::Int(1)),
+            ("1-2", MetaValue::Number(rust_decimal_macros::dec!(-1))),
+            ("--1", MetaValue::Number(rust_decimal_macros::dec!(1))),
             ("(1+2) USD", MetaValue::Amount(Amount::new(dec!(3), "USD"))),
             ("10/4 USD", MetaValue::Amount(Amount::new(dec!(2.5), "USD"))),
             ("\"a\\\"b\"", MetaValue::String("a\"b".into())),
@@ -10811,10 +10791,9 @@ mod tests {
                 "{src:?}: {errors:?}"
             );
             assert!(
-                !values.iter().any(|v| matches!(
-                    v,
-                    MetaValue::Int(_) | MetaValue::Number(_) | MetaValue::Amount(_)
-                )),
+                !values
+                    .iter()
+                    .any(|v| matches!(v, MetaValue::Number(_) | MetaValue::Amount(_))),
                 "{src:?} must not emit a number from the failed expression: {values:?}"
             );
         }
@@ -10830,7 +10809,7 @@ mod tests {
             values,
             vec![
                 MetaValue::String("a".into()),
-                MetaValue::Int(6),
+                MetaValue::Number(rust_decimal_macros::dec!(6)),
                 MetaValue::Bool(true)
             ]
         );
@@ -10957,12 +10936,21 @@ mod tests {
     #[test]
     fn test_custom_values_valid_expressions_have_no_error() {
         for (src, want) in [
-            ("2024-01-01 custom \"x\" 10 -5\n", vec![MetaValue::Int(5)]),
+            (
+                "2024-01-01 custom \"x\" 10 -5\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(5))],
+            ),
             (
                 "2024-01-01 custom \"x\" 10 5\n",
-                vec![MetaValue::Int(10), MetaValue::Int(5)],
+                vec![
+                    MetaValue::Number(rust_decimal_macros::dec!(10)),
+                    MetaValue::Number(rust_decimal_macros::dec!(5)),
+                ],
             ),
-            ("2024-01-01 custom \"x\" -42\n", vec![MetaValue::Int(-42)]),
+            (
+                "2024-01-01 custom \"x\" -42\n",
+                vec![MetaValue::Number(rust_decimal_macros::dec!(-42))],
+            ),
         ] {
             let (errors, values) = custom_errors_and_values(src);
             assert_eq!(errors, vec![], "{src:?}");
@@ -11222,7 +11210,10 @@ mod custom_rejected_values {
             .expect("custom directive");
         assert_eq!(
             values,
-            vec![MetaValue::String("ok".to_string()), MetaValue::Int(42)],
+            vec![
+                MetaValue::String("ok".to_string()),
+                MetaValue::Number(rust_decimal_macros::dec!(42))
+            ],
             "the string and the integer survive; only the tag is dropped",
         );
     }

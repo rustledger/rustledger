@@ -52,7 +52,11 @@ pub enum MetaValue {
     Amount(Amount),
     /// Null/None value
     None,
-    /// Integer value (e.g. beancount `key: 42`, distinct from `42.0`).
+    /// Integer value. The parser never produces it: beancount loads every
+    /// metadata number, `key: 42` as well as `key: 42.0`, as a `Decimal`, so
+    /// both are [`MetaValue::Number`] (#3591). It is for values that are
+    /// integers in beancount too, such as the `lineno` BQL synthesizes, and
+    /// for plugins and API callers that build one.
     ///
     /// MUST remain the LAST variant: rkyv encodes enum discriminants by
     /// declaration order, so appending keeps the existing variants' discriminants
@@ -679,7 +683,8 @@ pub fn meta_value_as_bool(value: &MetaValue) -> Option<bool> {
 pub fn parse_precision_meta(value: &MetaValue) -> Result<u32, String> {
     use rust_decimal::prelude::ToPrimitive;
     match value {
-        // `precision: 2` now parses as an integer metadata value.
+        // The parser gives `precision: 2` as `Number` (#3591); an `Int` comes
+        // from a plugin or an API caller that builds one.
         MetaValue::Int(i) => u32::try_from(*i).map_err(|_| {
             if *i < 0 {
                 format!("expected a non-negative integer, got {i}")
@@ -690,7 +695,7 @@ pub fn parse_precision_meta(value: &MetaValue) -> Result<u32, String> {
                 )
             }
         }),
-        // `precision: 2.0` (an explicit decimal) is still accepted if integral.
+        // `precision: 2`, and `precision: 2.0` too: accepted when integral.
         MetaValue::Number(n) => {
             if n.is_sign_negative() {
                 return Err(format!("expected a non-negative integer, got {n}"));

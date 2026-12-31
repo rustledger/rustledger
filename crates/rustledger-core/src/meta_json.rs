@@ -68,7 +68,8 @@ pub const fn meta_value_type_tag(value: &MetaValue) -> &'static str {
 /// Parse a metadata value from its canonical JSON form (the inverse of
 /// [`meta_value_to_json`] for the round-trippable cases).
 ///
-/// A JSON integer becomes `Int`; an `{number, currency}` object becomes
+/// A JSON number, integral or not, becomes `Number`, the `Decimal` beancount
+/// gives every metadata number (#3591); an `{number, currency}` object becomes
 /// `Amount`. Unparsable numbers and unrecognized shapes (arrays, foreign
 /// objects) become `None` rather than coercing to zero or panicking — metadata
 /// is informational, so "I saw something but couldn't interpret it" is the
@@ -79,15 +80,13 @@ pub fn json_to_meta_value(value: &serde_json::Value) -> MetaValue {
     match value {
         serde_json::Value::String(s) => MetaValue::String(s.clone()),
         serde_json::Value::Bool(b) => MetaValue::Bool(*b),
+        // Parse the number's exact textual form rather than round-tripping
+        // through f64 — that preserves `u64` values above `i64::MAX` and
+        // high-precision decimals (within `Decimal`'s range). An integer is a
+        // `Number` too, as the parser makes `kk: 12` one: it was `Int`, so an
+        // FFI round trip turned a parsed `Number` into an `Int` (#3591).
         serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                MetaValue::Int(i)
-            } else {
-                // Parse the number's exact textual form rather than round-tripping
-                // through f64 — that preserves `u64` values above `i64::MAX` and
-                // high-precision decimals (within `Decimal`'s range).
-                Decimal::from_str_exact(&n.to_string()).map_or(MetaValue::None, MetaValue::Number)
-            }
+            Decimal::from_str_exact(&n.to_string()).map_or(MetaValue::None, MetaValue::Number)
         }
         serde_json::Value::Object(obj) => {
             if let (Some(number), Some(currency)) = (obj.get("number"), obj.get("currency"))
@@ -176,8 +175,16 @@ mod tests {
             json_to_meta_value(&meta_value_to_json(&MetaValue::Int(7))),
             MetaValue::String("7".into())
         );
-        // A real JSON integer (e.g. from a plugin) parses as Int.
-        assert_eq!(json_to_meta_value(&serde_json::json!(7)), MetaValue::Int(7));
+        // A real JSON integer (e.g. from an FFI embedder) parses as a
+        // `Number`, as the parser reads `kk: 7` (#3591).
+        assert_eq!(
+            json_to_meta_value(&serde_json::json!(7)),
+            MetaValue::Number(dec!(7))
+        );
+        assert_eq!(
+            json_to_meta_value(&serde_json::json!(-7)),
+            MetaValue::Number(dec!(-7))
+        );
         // A u64 above i64::MAX is preserved exactly (not lost via an f64 hop).
         assert_eq!(
             json_to_meta_value(&serde_json::json!(18_446_744_073_709_551_615_u64)),

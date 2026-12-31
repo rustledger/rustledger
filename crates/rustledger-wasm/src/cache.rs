@@ -918,7 +918,9 @@ use crate::types::{Error, LedgerOptions};
 /// v188: loader v100 (#3494): a `Ledger`'s option sites and error locations
 /// name a file by the path it was opened by, symlinks kept, where they named
 /// the symlink's target.
-pub const CACHE_VERSION: u32 = 188;
+/// v189: loader v101 (#3591): a whole-number metadata or `custom` value is
+/// archived as `MetaValue::Number`, where it was `MetaValue::Int`.
+pub const CACHE_VERSION: u32 = 189;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -950,7 +952,7 @@ pub const CACHE_VERSION: u32 = 188;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 100;
+const LOADER_CACHE_VERSION_PIN: u32 = 101;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";
@@ -1237,7 +1239,11 @@ mod tests {
         // Moved for loader v94 (this file's v180): an `open`'s booking
         // method archives as a string-table index. (`Balance`'s boxed
         // tolerance archives as the same inline decimal, so it moves nothing.)
-        const DIRECTIVE_LAYOUT_HASH: u64 = 0x4634_1593_75db_7167;
+        //
+        // Moved for loader v101 (this file's v189): the fixture's whole-number
+        // metadata archives as `MetaValue::Number`, not `MetaValue::Int`
+        // (#3591). An output move; the layout is unchanged.
+        const DIRECTIVE_LAYOUT_HASH: u64 = 0xfe1e_4850_932d_4123;
 
         // One of every `Directive` variant, in declaration order.
         let src = "\

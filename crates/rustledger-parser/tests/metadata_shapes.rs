@@ -197,7 +197,10 @@ fn test_parse_reports_a_repeated_metadata_key_as_beancount() {
     };
     assert_eq!(txn.meta.get("kk"), Some(&MetaValue::String("first".into())));
     assert_eq!(txn.meta.len(), 1);
-    assert_eq!(txn.postings[0].meta.get("pk"), Some(&MetaValue::Int(1)));
+    assert_eq!(
+        txn.postings[0].meta.get("pk"),
+        Some(&MetaValue::Number(rust_decimal_macros::dec!(1)))
+    );
     // The green and red conversions agree.
     assert_eq!(
         format!("{:?}", result.directives),
@@ -214,7 +217,10 @@ fn test_parse_reports_a_repeated_metadata_key_as_beancount() {
     let Directive::Open(open) = &result.directives[0].value else {
         panic!("not an open");
     };
-    assert_eq!(open.meta.get("kk"), Some(&MetaValue::Int(4)));
+    assert_eq!(
+        open.meta.get("kk"),
+        Some(&MetaValue::Number(rust_decimal_macros::dec!(4)))
+    );
 
     // A pushed key the transaction writes twice.
     let src = "2024-01-01 open Assets:A\npushmeta kk: \"p\"\n2024-01-02 * \"x\"\n  kk: \"a\"\n  kk: \"b\"\n\

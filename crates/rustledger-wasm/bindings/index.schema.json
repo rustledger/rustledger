@@ -147,7 +147,7 @@
           "type": "object"
         },
         {
-          "description": "Set of strings.",
+          "description": "A set or a list of strings, as a JSON array: a set's members sorted,\na list's in its own order (`open.currencies`: as the directive\ndeclares them).",
           "items": {
             "type": "string"
           },

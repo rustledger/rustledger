@@ -928,10 +928,16 @@ fn load(
             // with `balances`/`income` on the same ledger.
             | Report::Budget { .. }
     ) || matches!(
-        // A windowed journal/register clamps the pad-expanded view, so the
-        // opening balances it carries in include what pads put there.
+        // A windowed journal clamps the pad-expanded view, so the opening
+        // balances it carries in include what pads put there. A running total
+        // (`register`, `journal --running`) is balance-computing with or
+        // without a window: it lists the pad's synthesized transaction, so
+        // the total after the last row is the account's balance (#3579).
         report,
-        Report::Journal { window, .. } | Report::Register { window, .. } if window.is_set()
+        Report::Journal { window, .. } if window.is_set()
+    ) || matches!(
+        report,
+        Report::Register { .. } | Report::Journal { running: true, .. }
     );
     let has_pads = needs_balance_view
         && ledger
@@ -984,19 +990,33 @@ fn load(
     })
 }
 
-/// The journal/register rows from a windowed or whole ledger: the window's
-/// CLAMPED transactions — the opening-balance summaries, then the window's
-/// own — minus the clamp's synthesized pad transactions, or the source
-/// stream untouched. The pad transactions inside the window are dropped
-/// again because the journal lists what the file says, and an unwindowed
-/// journal never shows them either (they are clamped from the pad-expanded
-/// view so the opening summaries include what pads put there).
-fn journal_rows(
+/// The journal/register rows from a windowed or whole ledger.
+///
+/// With a window they are the window's CLAMPED transactions (the
+/// opening-balance summaries, then the window's own), clamped from the
+/// pad-expanded view so the opening summaries include what pads put there.
+///
+/// A running total (`register`, `journal --running`) is balance-computing:
+/// it reads the pad-expanded view (`balance_input`, the canonical
+/// `Ledger::balance_view`) and keeps the pads' synthesized `P` transactions
+/// as rows, as bean-query's `JOURNAL` and Fava's journal list them, so the
+/// total after the last row is the account's balance whether the pad is
+/// before, on or inside the window (#3579). Without them a pad inside the
+/// report moved no total at all.
+///
+/// The plain journal is source-faithful (#1302): it lists what the file
+/// says, so the clamp's synthesized pad transactions are dropped again and
+/// an unwindowed journal reads the source stream untouched.
+fn journal_rows<'a>(
     clamped: Option<Vec<rustledger_core::Directive>>,
-    directives: &[rustledger_core::Directive],
-) -> std::borrow::Cow<'_, [rustledger_core::Directive]> {
-    match clamped {
-        Some(entries) => std::borrow::Cow::Owned(
+    directives: &'a [rustledger_core::Directive],
+    balance_input: &'a [rustledger_core::Directive],
+    running: bool,
+) -> std::borrow::Cow<'a, [rustledger_core::Directive]> {
+    match (clamped, running) {
+        (Some(entries), true) => std::borrow::Cow::Owned(entries),
+        (None, true) => std::borrow::Cow::Borrowed(balance_input),
+        (Some(entries), false) => std::borrow::Cow::Owned(
             entries
                 .into_iter()
                 .filter(|d| {
@@ -1005,7 +1025,7 @@ fn journal_rows(
                 })
                 .collect(),
         ),
-        None => std::borrow::Cow::Borrowed(directives),
+        (None, false) => std::borrow::Cow::Borrowed(directives),
     }
 }
 
@@ -1101,7 +1121,7 @@ fn render<W: io::Write>(
             running,
         } => {
             let clamped = windowed(window, warnings)?;
-            let rows = journal_rows(clamped, directives);
+            let rows = journal_rows(clamped, directives, balance_input, *running);
             journal::report_journal(
                 &rows,
                 account.as_deref(),
@@ -1119,7 +1139,7 @@ fn render<W: io::Write>(
             window,
         } => {
             let clamped = windowed(window, warnings)?;
-            let rows = journal_rows(clamped, directives);
+            let rows = journal_rows(clamped, directives, balance_input, true);
             journal::report_journal(
                 &rows,
                 account.as_deref(),

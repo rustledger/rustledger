@@ -104,7 +104,7 @@ With that option, `FY2024` is 2023-04-01 through 2024-03-31 and `FY2024-Q1` is A
 - Nothing on or after `--to` is included.
 - When `@` price conversions inside the window leave its balance at cost off zero, the window ends with beancount's conversions entry: one transaction flagged `C`, narrated `Conversion for (…)` and dated the window's last day, that books the residual to `account_current_conversions` (`Equity:Conversions:Current`) at a zero price in `conversion_currency`. So the windowed balances sum to zero at cost, as beancount's do.
 
-So **`income`** and **`journal`** cover the window: the income statement is the income and expenses within it, and the journal lists the window's transactions after the opening balances that carry in what came before (flagged `S`), and ends with the conversions entry when there is one. Pad transactions are not listed, with or without a window, but what they padded is in the opening balances. **`balances`**, **`balsheet`** and **`holdings`** show the state at the window's end: `balances --year 2024` is the balances on 2024-12-31, with the year's income and expenses still in their accounts and earlier earnings in `Equity:Earnings:Previous`.
+So **`income`** and **`journal`** cover the window: the income statement is the income and expenses within it, and the journal lists the window's transactions after the opening balances that carry in what came before (flagged `S`), and ends with the conversions entry when there is one. The plain journal does not list pad transactions, with or without a window, but what they padded is in the opening balances; `register` and `journal --running` list the ones inside the window (see [Transaction Register](#transaction-register)). **`balances`**, **`balsheet`** and **`holdings`** show the state at the window's end: `balances --year 2024` is the balances on 2024-12-31, with the year's income and expenses still in their accounts and earlier earnings in `Equity:Earnings:Previous`.
 
 **The balance sheet balances.** With or without a window, the equity section carries the lines that make assets + liabilities + equity zero at cost, as Fava's balance sheet does: the period's net income in `account_current_earnings` (`Equity:Earnings:Current`) and, when `@` price conversions moved value between currencies, the residual in `account_current_conversions` (`Equity:Conversions:Current`). Each appears only when it is not zero.
 
@@ -243,6 +243,13 @@ after each posting, one amount per currency with zero balances dropped
 - **With a date window**, the opening-balance summaries sort first among
   same-date rows (they *are* the pre-window history), so every row shows
   the carried-in balance plus the window's activity up to it.
+- **A `pad` inside the report is a row**: the transaction it inserted,
+  flagged `P` and narrated `(Padding inserted for Balance of … for
+  difference …)`, as bean-query's `JOURNAL` and Fava's journal list it.
+  So the total after the last row is the account's balance, as `balances`
+  gives it, whether the pad is inside the window or before it (then the
+  opening balance carries it in). The plain `journal` lists what the file
+  says and leaves these rows out.
 
 Each number in the column is shown at the ledger's **display precision**
 for its currency, as `balances` shows amounts and as bean-query's running

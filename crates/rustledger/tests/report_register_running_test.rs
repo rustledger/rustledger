@@ -884,3 +884,209 @@ fn a_windowed_register_over_lots_at_a_total_cost_is_shown() {
         }
     }
 }
+
+/// The #3579 ledger: a pad fills `Assets:Bank` to 500.00 USD, then lunch
+/// takes 20.00 USD, so the bank's balance is 480.00 USD.
+const PADDED: &str = r#"2024-01-01 open Assets:Bank
+2024-01-01 open Expenses:Food
+2024-01-01 open Equity:Opening
+
+2024-01-01 pad Assets:Bank Equity:Opening
+2024-01-02 balance Assets:Bank 500.00 USD
+
+2024-01-10 * "Lunch"
+  Expenses:Food   20.00 USD
+  Assets:Bank
+"#;
+
+/// `(date, flag, amount, running_total)` of every `account` posting row.
+fn account_rows(v: &Value, account: &str) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    for txn in v.as_array().expect("journal is an array") {
+        for p in txn["postings"].as_array().expect("postings array") {
+            if p["account"] == account {
+                out.push((
+                    txn["date"].as_str().expect("date").to_string(),
+                    txn["flag"].as_str().expect("flag").to_string(),
+                    format!(
+                        "{} {}",
+                        p["amount"].as_str().expect("amount"),
+                        p["currency"].as_str().expect("currency")
+                    ),
+                    p["running_total"]
+                        .as_str()
+                        .expect("running_total")
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn quad(rows: &[(&str, &str, &str, &str)]) -> Vec<(String, String, String, String)> {
+    rows.iter()
+        .map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d.to_string()))
+        .collect()
+}
+
+/// A pad inside the report is a row of the register, as bean-query 0.2.0's
+/// `JOURNAL 'Assets:Bank'` lists its `P` padding entry, so the running total
+/// is the bank's balance: 480.00 USD after the lunch in every window (#3579).
+/// The rows are bean-query's `SELECT date, flag, position, balance WHERE
+/// account = 'Assets:Bank'` (with `FROM OPEN ON <from>` for a window).
+#[test]
+fn register_running_total_includes_a_pad_in_every_window() {
+    let bin = common::rledger_binary();
+    let f = write_fixture(PADDED);
+    let path = f.path().to_str().unwrap();
+    let pad_row = ("2024-01-01", "P", "500.00 USD", "500.00 USD");
+    let lunch = ("2024-01-10", "*", "-20.00 USD", "480.00 USD");
+    let cases: [(&[&str], Vec<(&str, &str, &str, &str)>); 4] = [
+        // No window: the pad is inside the report.
+        (&[], vec![pad_row, lunch]),
+        // A window starting before the pad: still inside it.
+        (&["--from", "2023-12-01"], vec![pad_row, lunch]),
+        // A window starting on the pad's date: still inside it.
+        (&["--from", "2024-01-01"], vec![pad_row, lunch]),
+        // A window starting after it: the opening balance carries it in.
+        (
+            &["--from", "2024-01-05"],
+            vec![("2024-01-04", "S", "500.00 USD", "500.00 USD"), lunch],
+        ),
+    ];
+    for (window, want) in cases {
+        for report in [&["register"][..], &["journal", "--running"][..]] {
+            let mut args = vec!["report", path, "-f", "json"];
+            args.extend_from_slice(report);
+            args.extend_from_slice(&["-a", "Assets:Bank"]);
+            args.extend_from_slice(window);
+            let v = json(&bin, &args);
+            assert_eq!(
+                account_rows(&v, "Assets:Bank"),
+                quad(&want),
+                "{args:?}: {v}"
+            );
+        }
+    }
+
+    // The text register shows the padding entry as bean-query does.
+    let text = run(&bin, &["report", path, "register", "-a", "Assets:Bank"]);
+    assert!(
+        text.contains(
+            "2024-01-01 P (Padding inserted for Balance of 500.00 USD for difference 500.00 USD)"
+        ),
+        "{text}"
+    );
+
+    // The plain journal stays source-faithful: no padding row (#1302).
+    for window in [&[][..], &["--from", "2024-01-01"][..]] {
+        let mut args = vec!["report", path, "-f", "json", "journal"];
+        args.extend_from_slice(window);
+        let v = json(&bin, &args);
+        assert!(
+            v.as_array().unwrap().iter().all(|t| t["flag"] != "P"),
+            "{args:?}: {v}"
+        );
+    }
+}
+
+/// Drift guard (#3579): the register's running total after its last row is
+/// the account's balance as `report balances` gives it, for every account and
+/// window, on a ledger with pads before, on and inside the windows, a
+/// shadowed pad, a pad into a second currency and one that pads an account
+/// down. Both sides end where the window ends.
+#[test]
+fn register_final_running_total_is_report_balances() {
+    const LEDGER: &str = r#"2024-01-01 open Assets:Bank
+2024-01-01 open Assets:Cash
+2024-01-01 open Assets:Euro
+2024-01-01 open Expenses:Food
+2024-01-01 open Equity:Opening
+
+2024-01-01 pad Assets:Bank Equity:Opening
+2024-01-02 balance Assets:Bank 500.00 USD
+
+2024-01-10 * "Lunch"
+  Expenses:Food   20.00 USD
+  Assets:Bank
+
+2024-01-15 pad Assets:Cash Equity:Opening
+2024-01-16 pad Assets:Cash Equity:Opening
+2024-01-20 balance Assets:Cash 40.00 USD
+
+2024-02-01 * "Withdraw"
+  Assets:Cash   100.00 USD
+  Assets:Bank
+
+2024-02-05 pad Assets:Bank Equity:Opening
+2024-02-10 balance Assets:Bank 300.00 USD
+
+2024-02-11 * "Fx"
+  Assets:Euro   50.00 EUR @@ 60.00 USD
+  Assets:Bank
+
+2024-03-01 pad Assets:Euro Equity:Opening
+2024-03-02 balance Assets:Euro 80.00 EUR
+"#;
+    let bin = common::rledger_binary();
+    let f = write_fixture(LEDGER);
+    let path = f.path().to_str().unwrap();
+    let accounts = [
+        "Assets:Bank",
+        "Assets:Cash",
+        "Assets:Euro",
+        "Expenses:Food",
+        "Equity:Opening",
+    ];
+    let windows: [&[&str]; 8] = [
+        &[],
+        &["--from", "2023-12-01"],
+        &["--from", "2024-01-01"],
+        &["--from", "2024-01-05"],
+        &["--from", "2024-02-05"],
+        &["--from", "2024-02-06"],
+        &["--to", "2024-02-06"],
+        &["--from", "2024-01-15", "--to", "2024-03-01"],
+    ];
+    for window in windows {
+        for account in accounts {
+            let mut balance_args = vec!["report", path, "-f", "json", "balances", "-a", account];
+            balance_args.extend_from_slice(window);
+            let balances = json(&bin, &balance_args);
+            let mut want: Vec<String> = balances
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["account"] == account)
+                .map(|r| {
+                    format!(
+                        "{} {}",
+                        r["amount"].as_str().unwrap(),
+                        r["currency"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            want.sort();
+
+            let mut register_args = vec!["report", path, "-f", "json", "register", "-a", account];
+            register_args.extend_from_slice(window);
+            let register = json(&bin, &register_args);
+            let mut got: Vec<String> = account_rows(&register, account)
+                .last()
+                .map(|(_, _, _, total)| {
+                    total
+                        .split(", ")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            got.sort();
+            assert_eq!(
+                got, want,
+                "{account} {window:?}: register {register} vs balances {balances}"
+            );
+        }
+    }
+}

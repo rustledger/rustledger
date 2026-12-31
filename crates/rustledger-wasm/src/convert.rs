@@ -298,7 +298,9 @@ pub fn value_to_cell(value: &rustledger_query::Value) -> CellValue {
                 .map(|p| position_value(&p.to_position()))
                 .collect(),
         },
-        Value::StringSet(set) => CellValue::StringSet(set.clone()),
+        // `other_accounts`, a list in bean-query, goes out as the set its
+        // registry types it (#3592), as it always has.
+        Value::StringSet(set) | Value::StringList(set) => CellValue::StringSet(set.clone()),
         Value::Set(values) => {
             CellValue::Set(values.iter().map(|v| Box::new(value_to_cell(v))).collect())
         }

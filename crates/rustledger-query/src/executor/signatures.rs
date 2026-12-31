@@ -299,7 +299,7 @@ pub(super) fn unary_operator_type(op: &str, ty: &'static str) -> Option<&'static
         .iter()
         .filter(|s| s.name == op && s.args.len() == 1)
         .collect();
-    let found = first_match(&overloads, &[ty], &mut Vec::with_capacity(1))?;
+    let found = first_match(&overloads, &[ty])?;
     result_type(found, &[Some(ty)])
 }
 
@@ -423,11 +423,10 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
         .into_iter()
         .filter(|s| s.args.len() == args.len())
         .collect();
-    if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>() {
-        let mut combination = Vec::with_capacity(known.len());
-        if let Some(found) = first_match(&overloads, &known, &mut combination) {
-            return result_type(found, args);
-        }
+    if let Some(known) = args.iter().copied().collect::<Option<Vec<_>>>()
+        && let Some(found) = first_match(&overloads, &known)
+    {
+        return result_type(found, args);
     }
     let fits = |s: &&&Signature| {
         s.args
@@ -447,29 +446,41 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
 }
 
 /// The first of `overloads` matching some combination of the [`bases`] of
-/// `args`, the combinations in `itertools.product` order.
-fn first_match<'s>(
-    overloads: &[&'s Signature],
-    args: &[&'static str],
-    combination: &mut Vec<&'static str>,
-) -> Option<&'s Signature> {
-    let Some((ty, rest)) = args.split_first() else {
-        return overloads.iter().copied().find(|s| {
-            s.args
-                .iter()
-                .zip(combination.iter())
-                .all(|(declared, ty)| accepts(declared, ty))
-        });
-    };
-    for base in bases(ty) {
-        combination.push(base);
-        let found = first_match(overloads, rest, combination);
-        combination.pop();
-        if found.is_some() {
-            return found;
+/// `args`, the combinations in `itertools.product` order (the first
+/// argument's bases slowest), and the overloads in order for each one, as
+/// `types.function_lookup` finds it.
+///
+/// Computed without walking the product, which has `2^k` combinations for
+/// `k` arguments with two bases (a `bool` is also an `int`), so a call of
+/// many comparisons that no signature matches took exponential time, and a
+/// fuzzed query of some forty hung. Whether a signature accepts a
+/// combination is decided position by position, so the first combination
+/// an overload accepts is, at each position, the first base its declared
+/// type takes; the first combination any overload accepts is the least of
+/// these (compared position by position, as the product orders them), and
+/// the overload found there is the first one whose least combination it
+/// is: any overload accepting that combination has it as its own least.
+fn first_match<'s>(overloads: &[&'s Signature], args: &[&'static str]) -> Option<&'s Signature> {
+    let mut found: Option<(Vec<usize>, &'s Signature)> = None;
+    for &signature in overloads {
+        // A position past the signature's arguments is not compared, so its
+        // first base is taken.
+        let Some(first) = args
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| match signature.args.get(i) {
+                Some(declared) => bases(ty).position(|base| accepts(declared, base)),
+                None => Some(0),
+            })
+            .collect::<Option<Vec<usize>>>()
+        else {
+            continue;
+        };
+        if found.as_ref().is_none_or(|(least, _)| first < *least) {
+            found = Some((first, signature));
         }
     }
-    None
+    found.map(|(_, signature)| signature)
 }
 
 /// Whether every signature of `name` taking `arity` arguments gives an
@@ -497,7 +508,8 @@ pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FUNCTIONS, OPERATORS, Returns, binary_operator_type, function_type, unary_operator_type,
+        FUNCTIONS, OPERATORS, Returns, Signature, accepts, bases, binary_operator_type,
+        first_match, function_type, unary_operator_type,
     };
     use std::collections::BTreeSet;
 
@@ -786,5 +798,99 @@ mod tests {
         for (ty, expected) in unary {
             assert_eq!(unary_operator_type("neg", ty), *expected, "neg({ty})");
         }
+    }
+
+    /// `first_match` as bean-query's `types.function_lookup` runs it: every
+    /// combination of the arguments' bases in `itertools.product` order,
+    /// the overloads in order for each. Exponential in the arguments; the
+    /// reference `first_match` must agree with.
+    fn first_match_by_product<'s>(
+        overloads: &[&'s Signature],
+        args: &[&'static str],
+        combination: &mut Vec<&'static str>,
+    ) -> Option<&'s Signature> {
+        let Some((ty, rest)) = args.split_first() else {
+            return overloads.iter().copied().find(|s| {
+                s.args
+                    .iter()
+                    .zip(combination.iter())
+                    .all(|(declared, ty)| accepts(declared, ty))
+            });
+        };
+        for base in bases(ty) {
+            combination.push(base);
+            let found = first_match_by_product(overloads, rest, combination);
+            combination.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// `first_match` finds the overload the product walk finds, for every
+    /// function and operator and every combination of argument types of its
+    /// arities (up to three arguments), so computing it without the walk
+    /// (which made a call of many comparisons exponential) changed nothing.
+    #[test]
+    fn test_first_match_agrees_with_the_product_walk() {
+        let mut types: BTreeSet<&'static str> = ["NULL", "object", "*", "set[str]"].into();
+        for signature in FUNCTIONS.iter().chain(OPERATORS) {
+            types.extend(signature.args.iter().copied());
+            if let Returns::Type(ty) = signature.returns {
+                types.insert(ty);
+            }
+        }
+        let types: Vec<&'static str> = types.into_iter().collect();
+        let names: BTreeSet<&str> = FUNCTIONS.iter().map(|s| s.name).collect();
+        let mut compared = 0;
+        for (registry, names) in [
+            (FUNCTIONS, names),
+            (OPERATORS, OPERATORS.iter().map(|s| s.name).collect()),
+        ] {
+            for name in names {
+                for arity in 1..=3 {
+                    let overloads: Vec<&Signature> = registry
+                        .iter()
+                        .filter(|s| s.name == name && s.args.len() == arity)
+                        .collect();
+                    if overloads.is_empty() {
+                        continue;
+                    }
+                    let mut args = vec![types[0]; arity];
+                    let mut index = vec![0; arity];
+                    loop {
+                        for (arg, i) in args.iter_mut().zip(&index) {
+                            *arg = types[*i];
+                        }
+                        let expected = first_match_by_product(&overloads, &args, &mut Vec::new());
+                        let found = first_match(&overloads, &args);
+                        assert_eq!(
+                            found.map(|s| (s.args, s.returns)),
+                            expected.map(|s| (s.args, s.returns)),
+                            "{name}{args:?}"
+                        );
+                        compared += 1;
+                        // The next combination, the last argument fastest.
+                        let Some(position) = index.iter().rposition(|i| *i + 1 < types.len())
+                        else {
+                            break;
+                        };
+                        index[position] += 1;
+                        index[position + 1..].fill(0);
+                    }
+                }
+            }
+        }
+        assert!(compared > 10_000, "compared only {compared} calls");
+    }
+
+    /// A call of many comparisons no signature takes is judged at once: the
+    /// product of their bases (`bool`, `int`) has `2^60` combinations.
+    #[test]
+    fn test_function_type_of_many_bool_arguments_is_immediate() {
+        let args = vec![Some("bool"); 60];
+        assert_eq!(function_type("dect", &args), None);
+        assert_eq!(function_type("length", &args), None);
     }
 }

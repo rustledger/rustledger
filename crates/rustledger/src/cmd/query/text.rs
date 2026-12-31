@@ -247,7 +247,7 @@ impl Kind<'_> {
             Value::Integer(_) => Self::Int { width: 0 },
             Value::Boolean(_) => Self::Bool { width: 0 },
             Value::Date(_) => Self::Date { width: 0 },
-            Value::StringSet(_) => Self::Set { width: 0 },
+            Value::StringSet(_) | Value::StringList(_) => Self::Set { width: 0 },
             Value::Number(_) => Self::Number(NumberColumn::default()),
             Value::Amount(_) if !numberify => Self::Amount(Box::new(AmountColumn::new(ctx))),
             Value::Position(_) if !numberify => Self::Position(Box::new(PositionColumn::new(ctx))),
@@ -265,7 +265,7 @@ impl Kind<'_> {
                 | (Self::Int { .. }, Value::Integer(_))
                 | (Self::Bool { .. }, Value::Boolean(_))
                 | (Self::Date { .. }, Value::Date(_))
-                | (Self::Set { .. }, Value::StringSet(_))
+                | (Self::Set { .. }, Value::StringSet(_) | Value::StringList(_))
                 | (Self::Number(_), Value::Number(_))
                 | (Self::Amount(_), Value::Amount(_))
                 | (Self::Position(_), Value::Position(_))
@@ -303,7 +303,7 @@ impl<'k> Column<'k> {
                 *width = (*width).max(if *b { 4 } else { 5 });
             }
             (Kind::Date { width }, _) => *width = 10,
-            (Kind::Set { width }, Value::StringSet(set)) => {
+            (Kind::Set { width }, Value::StringSet(set) | Value::StringList(set)) => {
                 // Python's `sum(len(x) + len(sep)) - len(sep)`, which an
                 // empty set leaves at -2, i.e. no wider than before.
                 let joined: usize = set
@@ -370,7 +370,7 @@ impl<'k> Column<'k> {
             return;
         }
         match (kind, value) {
-            (Kind::Set { .. }, Value::StringSet(set)) => {
+            (Kind::Set { .. }, Value::StringSet(set) | Value::StringList(set)) => {
                 let mut sorted: Vec<&String> = set.iter().collect();
                 sorted.sort_unstable();
                 for (i, s) in sorted.into_iter().enumerate() {

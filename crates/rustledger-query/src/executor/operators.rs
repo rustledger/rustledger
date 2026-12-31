@@ -81,6 +81,72 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
         .map_err(|_| QueryError::Evaluation("date overflow".to_string()))
 }
 
+/// `a + b`, or `a - b` with `negate`, on two intervals (#3596):
+/// bean-query's `add(relativedelta, relativedelta)` (and `sub`), which
+/// adds `relativedelta`'s fields.
+///
+/// Two intervals of one unit keep it (`1 week + 2 weeks` is `3 weeks`);
+/// otherwise months, quarters and years add as months, and days and weeks
+/// as days, as `relativedelta` folds them (`1 year + 1 month` is
+/// `13 months`, its `relativedelta(years=+1, months=+1)`). An interval of
+/// zero adds nothing, whatever its unit.
+///
+/// Months and days together (`interval('1 month') + interval('1 day')`) are
+/// refused: bean-query gives `relativedelta(months=+1, days=+1)`, which an
+/// [`Interval`] of one count and one unit cannot hold (compatibility.md
+/// Q-37).
+fn interval_sum(a: &Interval, rhs: &Interval, negate: bool) -> Result<Value, QueryError> {
+    use super::types::IntervalUnit;
+    let overflow = || QueryError::Evaluation("interval count overflow".to_string());
+    let b = if negate {
+        Interval::new(rhs.count.checked_neg().ok_or_else(overflow)?, rhs.unit)
+    } else {
+        rhs.clone()
+    };
+    if b.count == 0 {
+        return Ok(Value::Interval(a.clone()));
+    }
+    if a.count == 0 {
+        return Ok(Value::Interval(b));
+    }
+    if a.unit == b.unit {
+        let count = a.count.checked_add(b.count).ok_or_else(overflow)?;
+        return Ok(Value::Interval(Interval::new(count, a.unit)));
+    }
+    // `(months, days)` per unit of each, as `relativedelta` holds it.
+    let parts = |unit: IntervalUnit| match unit {
+        IntervalUnit::Day => (0, 1),
+        IntervalUnit::Week => (0, 7),
+        IntervalUnit::Month => (1, 0),
+        IntervalUnit::Quarter => (3, 0),
+        IntervalUnit::Year => (12, 0),
+    };
+    let (a_months, a_days) = parts(a.unit);
+    let (b_months, b_days) = parts(b.unit);
+    let scaled = |count: i64, factor: i64| count.checked_mul(factor).ok_or_else(overflow);
+    let (count, unit) = if a_days == 0 && b_days == 0 {
+        let months = scaled(a.count, a_months)?.checked_add(scaled(b.count, b_months)?);
+        (months, IntervalUnit::Month)
+    } else if a_months == 0 && b_months == 0 {
+        let days = scaled(a.count, a_days)?.checked_add(scaled(b.count, b_days)?);
+        (days, IntervalUnit::Day)
+    } else {
+        let (verb, sign) = if negate {
+            ("subtract", '-')
+        } else {
+            ("add", '+')
+        };
+        return Err(QueryError::Type(format!(
+            "cannot {verb} an interval of days and one of months ({a} {sign} {rhs}): \
+             an interval holds a single unit"
+        )));
+    };
+    Ok(Value::Interval(Interval::new(
+        count.ok_or_else(overflow)?,
+        unit,
+    )))
+}
+
 /// The result of `+`, `-` or `*` on two integers: an integer, as
 /// bean-query types it (`add(int, int)` is `int`, #3583), so `repr(2 * 3)`
 /// is `6` there and here. NULL where it overflows, as a decimal operation
@@ -723,6 +789,7 @@ impl Executor<'_> {
             BinaryOperator::Add => {
                 // Handle date + interval
                 match (left, right) {
+                    (Value::Interval(a), Value::Interval(b)) => interval_sum(a, b, false),
                     (Value::Date(d), Value::Interval(i)) | (Value::Interval(i), Value::Date(d)) => {
                         i.add_to_date(*d)
                             .map(Value::Date)
@@ -758,6 +825,10 @@ impl Executor<'_> {
             BinaryOperator::Sub => {
                 // Handle date - interval
                 match (left, right) {
+                    // bean-query types this `date` (its registry's
+                    // `sub(relativedelta, relativedelta)`), though the value
+                    // is an interval; so is it here.
+                    (Value::Interval(a), Value::Interval(b)) => interval_sum(a, b, true),
                     (Value::Date(d), Value::Interval(i)) => {
                         let neg_count = i.count.checked_neg().ok_or_else(|| {
                             QueryError::Evaluation("interval count overflow".to_string())

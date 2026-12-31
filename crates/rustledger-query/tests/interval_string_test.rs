@@ -191,15 +191,19 @@ fn test_interval_string_count_out_of_range_is_an_error() {
 }
 
 /// `str()` of an interval is its cell text, `1 day`, not the Debug form
-/// `1 Day` it printed before #3593; `repr()` is bean-query's.
+/// `1 Day` it printed before #3593; `repr()` is bean-query's. Since #3602
+/// the text is the `relativedelta` fields: a quarter prints as its months
+/// and a week as its days, and months and days print together.
 #[test]
 fn test_interval_str_is_the_cell_text() {
     assert_eq!(
         first(
             "SELECT str(interval('1 day')), str(interval('-2 months')), \
-             str(interval(3, 'quarter')), str(interval('week'))"
+             str(interval(3, 'quarter')), str(interval('week')), \
+             str(interval('13 months')), str(interval('1 month') + interval('-1 day')), \
+             str(interval('0 years'))"
         ),
-        "1 day|-2 months|3 quarters|1 week"
+        "1 day|-2 months|9 months|7 days|1 year 1 month|1 month -1 day|0 days"
     );
 }
 

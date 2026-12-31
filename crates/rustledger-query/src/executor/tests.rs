@@ -1817,7 +1817,7 @@ fn test_interval_function() {
     let result = executor.execute(&query).unwrap();
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(1, IntervalUnit::Month))
+        Value::Interval(Interval::of(1, IntervalUnit::Month).unwrap())
     );
 
     // Test interval with two arguments (count, unit)
@@ -1825,7 +1825,7 @@ fn test_interval_function() {
     let result = executor.execute(&query).unwrap();
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(3, IntervalUnit::Day))
+        Value::Interval(Interval::of(3, IntervalUnit::Day).unwrap())
     );
 
     // Test interval with negative count
@@ -1833,8 +1833,30 @@ fn test_interval_function() {
     let result = executor.execute(&query).unwrap();
     assert_eq!(
         result.rows[0][0],
-        Value::Interval(Interval::new(-2, IntervalUnit::Week))
+        Value::Interval(Interval::of(-2, IntervalUnit::Week).unwrap())
     );
+}
+
+/// The sort order (`ORDER BY`, and the ties `RANK` and window peers take
+/// from it) ties two intervals only where they are the same value (#3602).
+/// By length alone, a month as 30 days, `1 month` tied `30 days`, and
+/// `1 year -1 month` tied `11 months` (bean-query cannot sort intervals at
+/// all, and its `relativedelta.__eq__` keeps both pairs apart).
+#[test]
+fn test_compare_values_for_sort_ties_only_the_same_interval() {
+    use std::cmp::Ordering;
+    let directives = sample_directives();
+    let executor = Executor::new(&directives);
+    let iv = |years, months, days| Value::Interval(Interval::new(years, months, days).unwrap());
+    let cmp = |a: &Value, b: &Value| executor.compare_values_for_sort(a, b);
+
+    assert_ne!(cmp(&iv(0, 1, 0), &iv(0, 0, 30)), Ordering::Equal);
+    assert_ne!(cmp(&iv(1, -1, 0), &iv(0, 11, 0)), Ordering::Equal);
+    assert_eq!(cmp(&iv(0, 12, 0), &iv(1, 0, 0)), Ordering::Equal);
+    // Roughly by length first.
+    assert_eq!(cmp(&iv(0, 0, 29), &iv(0, 1, 0)), Ordering::Less);
+    assert_eq!(cmp(&iv(0, 1, 1), &iv(0, 1, 0)), Ordering::Greater);
+    assert_eq!(cmp(&iv(1, 0, 0), &iv(0, 11, 30)), Ordering::Greater);
 }
 
 #[test]

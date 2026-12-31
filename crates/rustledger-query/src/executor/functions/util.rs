@@ -493,26 +493,20 @@ fn python_frozenset(items: impl Iterator<Item = String>) -> String {
     }
 }
 
-/// Python's `repr()` of the `dateutil.relativedelta` bean-query's
-/// `interval()` builds for `interval`: `relativedelta(days=+1)`, a week as
-/// seven days, a quarter (an rledger unit) as three months, and twelve
-/// months or more carried into years, as `relativedelta` normalizes them
-/// (`relativedelta(years=+1, months=+2)`). `relativedelta()` for zero.
+/// Python's `repr()` of the `dateutil.relativedelta` an interval is:
+/// its non-zero fields, `relativedelta(days=+1)`,
+/// `relativedelta(years=+1, months=-1, days=+2)`; `relativedelta()` for
+/// zero. The interval is already normalized as `relativedelta` holds it.
 fn python_relativedelta(interval: &super::super::types::Interval) -> String {
-    use super::super::types::IntervalUnit;
-    let count = i128::from(interval.count);
-    let (years, months, days) = match interval.unit {
-        IntervalUnit::Day => (0, 0, count),
-        IntervalUnit::Week => (0, 0, count * 7),
-        IntervalUnit::Month => (count / 12, count % 12, 0),
-        IntervalUnit::Quarter => ((count * 3) / 12, (count * 3) % 12, 0),
-        IntervalUnit::Year => (count, 0, 0),
-    };
-    let fields: Vec<String> = [("years", years), ("months", months), ("days", days)]
-        .into_iter()
-        .filter(|(_, n)| *n != 0)
-        .map(|(name, n)| format!("{name}={n:+}"))
-        .collect();
+    let fields: Vec<String> = [
+        ("years", interval.years()),
+        ("months", interval.months()),
+        ("days", interval.days()),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n != 0)
+    .map(|(name, n)| format!("{name}={n:+}"))
+    .collect();
     format!("relativedelta({})", fields.join(", "))
 }
 

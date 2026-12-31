@@ -81,71 +81,21 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
         .map_err(|_| QueryError::Evaluation("date overflow".to_string()))
 }
 
-/// `a + b`, or `a - b` with `negate`, on two intervals (#3596):
+/// `a + b`, or `a - b` with `negate`, on two intervals (#3596, #3602):
 /// bean-query's `add(relativedelta, relativedelta)` (and `sub`), which
-/// adds `relativedelta`'s fields.
-///
-/// Two intervals of one unit keep it (`1 week + 2 weeks` is `3 weeks`);
-/// otherwise months, quarters and years add as months, and days and weeks
-/// as days, as `relativedelta` folds them (`1 year + 1 month` is
-/// `13 months`, its `relativedelta(years=+1, months=+1)`). An interval of
-/// zero adds nothing, whatever its unit.
-///
-/// Months and days together (`interval('1 month') + interval('1 day')`) are
-/// refused: bean-query gives `relativedelta(months=+1, days=+1)`, which an
-/// [`Interval`] of one count and one unit cannot hold (compatibility.md
-/// Q-37). Stricter than bean-query until #3602 gives an interval separate
-/// month and day fields.
+/// adds `relativedelta`'s years, months and days field by field and
+/// normalizes the months (`1 year + 1 month` is `1 year 1 month`,
+/// `1 month + 1 day` is `1 month 1 day`, `1 year - 13 months` is
+/// `-1 month`).
 fn interval_sum(a: &Interval, rhs: &Interval, negate: bool) -> Result<Value, QueryError> {
-    use super::types::IntervalUnit;
-    let overflow = || QueryError::Evaluation("interval count overflow".to_string());
     let b = if negate {
-        Interval::new(rhs.count.checked_neg().ok_or_else(overflow)?, rhs.unit)
+        rhs.checked_neg()
     } else {
-        rhs.clone()
+        Some(*rhs)
     };
-    if b.count == 0 {
-        return Ok(Value::Interval(a.clone()));
-    }
-    if a.count == 0 {
-        return Ok(Value::Interval(b));
-    }
-    if a.unit == b.unit {
-        let count = a.count.checked_add(b.count).ok_or_else(overflow)?;
-        return Ok(Value::Interval(Interval::new(count, a.unit)));
-    }
-    // `(months, days)` per unit of each, as `relativedelta` holds it.
-    let parts = |unit: IntervalUnit| match unit {
-        IntervalUnit::Day => (0, 1),
-        IntervalUnit::Week => (0, 7),
-        IntervalUnit::Month => (1, 0),
-        IntervalUnit::Quarter => (3, 0),
-        IntervalUnit::Year => (12, 0),
-    };
-    let (a_months, a_days) = parts(a.unit);
-    let (b_months, b_days) = parts(b.unit);
-    let scaled = |count: i64, factor: i64| count.checked_mul(factor).ok_or_else(overflow);
-    let (count, unit) = if a_days == 0 && b_days == 0 {
-        let months = scaled(a.count, a_months)?.checked_add(scaled(b.count, b_months)?);
-        (months, IntervalUnit::Month)
-    } else if a_months == 0 && b_months == 0 {
-        let days = scaled(a.count, a_days)?.checked_add(scaled(b.count, b_days)?);
-        (days, IntervalUnit::Day)
-    } else {
-        let (verb, sign) = if negate {
-            ("subtract", '-')
-        } else {
-            ("add", '+')
-        };
-        return Err(QueryError::Type(format!(
-            "cannot {verb} an interval of days and one of months ({a} {sign} {rhs}): \
-             an interval holds a single unit"
-        )));
-    };
-    Ok(Value::Interval(Interval::new(
-        count.ok_or_else(overflow)?,
-        unit,
-    )))
+    b.and_then(|b| a.checked_add(&b))
+        .map(Value::Interval)
+        .ok_or_else(|| QueryError::Evaluation("interval count overflow".to_string()))
 }
 
 /// The result of `+`, `-` or `*` on two integers: an integer, as
@@ -831,10 +781,11 @@ impl Executor<'_> {
                     // is an interval; so is it here.
                     (Value::Interval(a), Value::Interval(b)) => interval_sum(a, b, true),
                     (Value::Date(d), Value::Interval(i)) => {
-                        let neg_count = i.count.checked_neg().ok_or_else(|| {
+                        // `date - relativedelta` is `date + -relativedelta`:
+                        // the months back first, then the days.
+                        let neg_interval = i.checked_neg().ok_or_else(|| {
                             QueryError::Evaluation("interval count overflow".to_string())
                         })?;
-                        let neg_interval = Interval::new(neg_count, i.unit);
                         neg_interval
                             .add_to_date(*d)
                             .map(Value::Date)
@@ -989,8 +940,10 @@ impl Executor<'_> {
             // (#3592). Python orders frozensets by inclusion, not totally,
             // so a `StringSet` stays unordered.
             (Value::StringList(a), Value::StringList(b)) => a.cmp(b),
-            // Compare intervals by approximate days
-            (Value::Interval(a), Value::Interval(b)) => a.to_approx_days().cmp(&b.to_approx_days()),
+            // Intervals roughly by length, ties broken field by field so
+            // only the same interval ties (`Interval::sort_key`): by length
+            // alone, `1 month` tied `30 days` as a `RANK` and window peer.
+            (Value::Interval(a), Value::Interval(b)) => a.sort_key().cmp(&b.sort_key()),
             _ => std::cmp::Ordering::Equal, // Can't compare other types
         }
     }

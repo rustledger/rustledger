@@ -7817,24 +7817,33 @@ fn test_accounts_table_case_insensitive() {
 }
 
 #[test]
-fn test_accounts_table_deterministic_ordering() {
+fn test_accounts_table_rows_are_in_ledger_order() {
+    // bean-query's rows are the dict `get_account_open_close` builds, so each
+    // account comes where its first `open` or `close` is in the directives,
+    // not in name order. They used to be sorted by account name.
     let directives = vec![
         Directive::Open(Open::new(date(2024, 1, 1), "Expenses:Zebra")),
         Directive::Open(Open::new(date(2024, 1, 1), "Assets:Apple")),
-        Directive::Open(Open::new(date(2024, 1, 1), "Liabilities:Banana")),
+        // An account whose `close` comes before its `open` is placed by the
+        // `close`, as there.
+        Directive::Close(Close::new(date(2024, 1, 2), "Assets:Cash")),
+        Directive::Open(Open::new(date(2024, 1, 3), "Liabilities:Banana")),
+        // A second `open` of an account keeps the account where it first came.
+        Directive::Open(Open::new(date(2024, 1, 4), "Expenses:Zebra")),
+        Directive::Open(Open::new(date(2024, 1, 5), "Assets:Cash")),
     ];
     let result = execute_query("SELECT account FROM #accounts", &directives);
-
-    // Should be sorted by account name
-    assert_eq!(result.rows[0][0], Value::String("Assets:Apple".to_string()));
-    assert_eq!(
-        result.rows[1][0],
-        Value::String("Expenses:Zebra".to_string())
-    );
-    assert_eq!(
-        result.rows[2][0],
-        Value::String("Liabilities:Banana".to_string())
-    );
+    let accounts: Vec<&Value> = result.rows.iter().map(|r| &r[0]).collect();
+    let expected: Vec<Value> = [
+        "Expenses:Zebra",
+        "Assets:Apple",
+        "Assets:Cash",
+        "Liabilities:Banana",
+    ]
+    .iter()
+    .map(|a| Value::String((*a).to_string()))
+    .collect();
+    assert_eq!(accounts, expected.iter().collect::<Vec<_>>());
 }
 
 // ============================================================================

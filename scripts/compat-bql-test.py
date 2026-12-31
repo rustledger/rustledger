@@ -1418,7 +1418,7 @@ def _csv_rows(output: str) -> list[list[str]]:
     """Parse tool output as CSV, with each field stripped.
 
     bean-query right-aligns numbers even in CSV (`, 7.00`) and terminates lines
-    with CRLF; we do neither. Stripping per FIELD -- rather than collapsing
+    with CRLF; we do neither (the line ending is compatibility.md Q-45). Stripping per FIELD -- rather than collapsing
     whitespace across the whole line, as the tabular reader had to -- keeps a
     value that legitimately contains a comma intact, because the CSV reader has
     already split on the right ones.

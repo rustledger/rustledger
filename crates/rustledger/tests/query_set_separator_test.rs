@@ -4,7 +4,8 @@
 //!
 //! Expected output is bean-query's (beanquery 0.2.0 on beancount 3.2.3) on
 //! the same ledger, byte for byte apart from the line ending (Python's `csv`
-//! writes `\r\n`). Before #3598 the CSV cells and `joinstr()` read `a, b`.
+//! writes `\r\n`, rledger `\n`: compatibility.md Q-45). Before #3598 the
+//! CSV cells and `joinstr()` read `a, b`.
 
 mod common;
 

@@ -60,6 +60,23 @@ pub enum InterpolationError {
         candidates: String,
     },
 
+    /// A lot is acquired under a cost spec that names no currency (`{}`,
+    /// `{2024-01-01}`, `{"label"}`, `{100}`) and nothing in the transaction
+    /// names one either: no price, no cost-less posting, no other cost, no
+    /// lots already held in the account (#3580). The posting's weight is its
+    /// cost, in a currency nobody wrote, so the transaction cannot be checked
+    /// for balance at all; booking it without a cost accepted `10 HOOL {}`
+    /// beside `5 HOOL {}`, which balances nothing. Beancount refuses the
+    /// same posting ("Failed to categorize posting").
+    #[error(
+        "cannot infer the cost currency of the {account} posting: nothing in the \
+         transaction names a currency; write it in the cost (e.g. {{USD}})"
+    )]
+    UnresolvedCostCurrency {
+        /// The account of the posting whose cost currency is unknown.
+        account: rustledger_core::Account,
+    },
+
     /// A posting's units number is missing and cannot be recovered from the
     /// balance, because the posting's weight does not vary with that number
     /// (#1911). The cases are enumerated on the private `UnitsWeight` classifier
@@ -207,7 +224,7 @@ pub enum InterpolationError {
 impl InterpolationError {
     /// The account this failure is about, when it names one.
     ///
-    /// Five of these variants are about a single posting and name its
+    /// Several of these variants are about a single posting and name its
     /// account; the rest are about the transaction as a whole -- a balance
     /// that does not reach zero, or several postings missing at once -- and
     /// have no one posting to point at. Callers use this to place a
@@ -221,6 +238,7 @@ impl InterpolationError {
             | Self::UnsolvablePrice { account, .. }
             | Self::PriceBesideCost { account }
             | Self::NegativeInferredPrice { account, .. }
+            | Self::UnresolvedCostCurrency { account }
             | Self::CannotInferCurrency { account, .. } => Some(account),
             Self::MultipleMissing { .. }
             | Self::NegativeInferredCost { .. }

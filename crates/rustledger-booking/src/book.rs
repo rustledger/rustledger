@@ -2111,6 +2111,32 @@ impl BookingEngine {
         // total prices for precise residual calculation. Call `normalize_prices()`
         // on the transaction after validation to convert total prices to per-unit.
 
+        // A lot acquired under a cost spec naming no currency, where nothing
+        // in the booked transaction names one either (#3580): no price, no
+        // cost-less posting, no other posting's cost (a reduction's is filled
+        // from its lot above), no lot held in the account (already applied by
+        // `resolve_elided_currencies`). Its weight is its cost, in a currency
+        // nobody wrote, so interpolation and the balance check could not weigh
+        // it and skipped it: `10 HOOL {}` beside `5 HOOL {}` booked both
+        // without a cost and passed `rledger check`. Beancount refuses the
+        // posting ("Failed to categorize posting"), and so do we. Asked of the
+        // booked transaction through the very rule interpolation weighs it by
+        // (`cost_currency_of` over `infer_cost_currency_from_postings`), so a
+        // currency interpolation can infer is still inferred: the deliberate
+        // deviation in compatibility.md, Known Differences 17, stays.
+        if let Some(posting) = result.postings.iter().find(|p| {
+            p.booking == BookingDecision::Augment
+                && p.cost.as_deref().is_some_and(|c| c.currency.is_none())
+                && crate::cost_currency_of(p, || crate::infer_cost_currency_from_postings(&result))
+                    .is_none()
+        }) {
+            return Err(BookingError::Interpolation(
+                InterpolationError::UnresolvedCostCurrency {
+                    account: posting.account.clone(),
+                },
+            ));
+        }
+
         Ok(BookedTransaction {
             transaction: result,
             gains,

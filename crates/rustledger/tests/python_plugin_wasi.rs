@@ -606,3 +606,63 @@ def where(entries, options_map):
     let r = run(&bin, dir.path(), &["check", ledger.to_str().unwrap()]);
     assert!(r.out.contains("balance at <check_closing>:0"), "{}", r.out);
 }
+
+/// #3591: a whole-number metadata value reaches a Python plugin as the
+/// `Decimal` beancount 3.2.3 loads (`type(meta['nn']).__name__` is
+/// `Decimal` there), and comes back from it a decimal, so BQL's `repr` is
+/// bean-query's `Decimal('12')`. While the parser read `nn: 12` as an
+/// integer, the plugin wire already carried it as a number string, so this
+/// held then too; it pins the bridge now that the parser agrees with it.
+/// (A `custom` value is not checked here: the compat layer hands a plugin
+/// the wire's dicts for `Custom.values`, not beancount's `ValueType`.)
+#[test]
+fn a_whole_number_metadata_value_is_a_decimal_to_a_python_plugin() {
+    let Some(bin) = rledger_with_python() else {
+        return;
+    };
+    let plugin = "\
+__plugins__ = ['types']
+
+def types(entries, options_map):
+    errors = [
+        ValidationError(e.meta, 'meta %s' % ' '.join(
+            '%s=%s:%r' % (k, type(e.meta[k]).__name__, e.meta[k]) for k in ('nn', 'pk', 'ar')
+            if k in e.meta), None)
+        for e in entries
+        if isinstance(e, Transaction)
+    ]
+    return entries, errors
+";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("plugin.py"), plugin).unwrap();
+    let ledger = dir.path().join("ledger.beancount");
+    std::fs::write(
+        &ledger,
+        "plugin \"plugin.py\"\n\n\
+         2024-01-01 open Assets:Bank\n\
+         2024-01-01 open Income:Job\n\n\
+         2024-01-02 * \"pay\"\n  \
+           nn: 12\n  \
+           ar: 2 * 3\n  \
+           Assets:Bank  10 USD\n  \
+           Income:Job\n",
+    )
+    .unwrap();
+    let r = run(&bin, dir.path(), &["check", ledger.to_str().unwrap()]);
+    assert!(
+        r.out
+            .contains("meta nn=Decimal:Decimal('12') ar=Decimal:Decimal('6')"),
+        "{}",
+        r.out
+    );
+    // Returned by the plugin, the value is still a decimal.
+    let q = query(
+        &bin,
+        dir.path(),
+        &ledger,
+        "SELECT repr(entry_meta('nn')), repr(entry_meta('ar')) WHERE account = 'Assets:Bank'",
+    );
+    assert!(q.success, "{}", q.out);
+    assert!(q.out.contains("Decimal('12')"), "{}", q.out);
+    assert!(q.out.contains("Decimal('6')"), "{}", q.out);
+}

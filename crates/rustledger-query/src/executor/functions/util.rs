@@ -274,9 +274,9 @@ impl Executor<'_> {
     /// `set`, and rledger's value is one too ([`Value::StringList`], #3592),
     /// through an alias or a subquery as well.
     ///
-    /// A whole-number metadata value (`n: 12`) is `12`: rledger's parser
-    /// reads it as an integer, where beancount 3 reads `Decimal('12')`
-    /// (compatibility.md Q-32; a parser difference, #3591).
+    /// A whole-number metadata value (`nn: 12`) is `Decimal('12')`, as
+    /// there: the parser reads every metadata number as a decimal, as
+    /// beancount 3 does (#3591). An `Integer` (`lineno`, `count(*)`) is `12`.
     ///
     /// Two deliberate differences (Q-32 too): a set's elements
     /// are in sorted order, where Python's is its hash order, which differs

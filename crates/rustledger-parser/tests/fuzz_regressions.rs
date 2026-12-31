@@ -194,7 +194,9 @@ fn arithmetic_is_evaluated_in_metadata_and_tolerances() {
         if let rustledger_core::Directive::Transaction(t) = &**d {
             assert_eq!(
                 t.meta.get("num"),
-                Some(&rustledger_core::MetaValue::Int(6)),
+                Some(&rustledger_core::MetaValue::Number(
+                    rust_decimal_macros::dec!(6)
+                )),
                 "metadata arithmetic must be evaluated (beancount reports 6)",
             );
             checked = true;

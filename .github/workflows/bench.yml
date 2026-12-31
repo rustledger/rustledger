@@ -105,7 +105,7 @@ jobs:
         with:
           version: 0.17.1
           use-cache: false
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-zigbuild@0.23.4
       - name: Build rledger with PGO, as the release does

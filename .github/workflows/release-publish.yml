@@ -133,7 +133,7 @@ jobs:
         # Pinned, and checked against the SHA-256 in install-action's
         # manifest; was `curl | sh` of whatever the (sunset) rustwasm site
         # served. Same version as profile.yml.
-        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: wasm-pack@0.15.2
       - name: Build WASM package
@@ -219,7 +219,7 @@ jobs:
           owner: rustledger
           repositories: rustledger.github.io
       - name: Trigger website rebuild
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
           repository: rustledger/rustledger.github.io
@@ -538,7 +538,7 @@ jobs:
           owner: rustledger
           repositories: scoop-rustledger
       - name: Trigger Scoop bucket update
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
           repository: rustledger/scoop-rustledger
@@ -596,7 +596,7 @@ jobs:
           owner: rustledger
           repositories: rustfava
       - name: Trigger Rustfava WASM update
-        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
           repository: rustledger/rustfava

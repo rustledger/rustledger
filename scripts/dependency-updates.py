@@ -74,7 +74,17 @@ PINS: list[tuple[str, str, str, str, str]] = [
     ("beanquery (bench)", ".github/bench/install-tools.sh", r"^BEANQUERY_VERSION=([0-9.]+)", "pypi", "beanquery"),
     ("gitleaks (security.yml)", ".github/workflows/security.yml", r"^\s*version=([0-9.]+)\s*$", "github", "gitleaks/gitleaks"),
     ("wasm-pack (CI)", ".github/workflows/*.yml", r"tool: wasm-pack@([0-9.]+)", "crates", "wasm-pack"),
-    ("beancount (compat.yml)", ".github/workflows/compat.yml", r"pip install beancount==([0-9.]+)", "pypi", "beancount"),
+    # compat.yml names the oracle once, in its workflow-level env (#3563).
+    ("beancount (compat.yml)", ".github/workflows/compat.yml",
+     r"^\s*BEANCOUNT_VERSION:\s*'([0-9.]+)'\s*$", "pypi", "beancount"),
+    ("beanquery (compat.yml)", ".github/workflows/compat.yml",
+     r"^\s*BEANQUERY_VERSION:\s*'([0-9.]+)'\s*$", "pypi", "beanquery"),
+    # random-ledgers.yml pins the same two on its own; tracked so it cannot
+    # silently fall behind compat.yml.
+    ("beancount (random-ledgers.yml)", ".github/workflows/random-ledgers.yml",
+     r"\bbeancount==([0-9.]+)", "pypi", "beancount"),
+    ("beanquery (random-ledgers.yml)", ".github/workflows/random-ledgers.yml",
+     r"\bbeanquery==([0-9.]+)", "pypi", "beanquery"),
 ]
 
 

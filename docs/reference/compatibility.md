@@ -151,7 +151,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-8 | `balance` in `BALANCES WHERE` | F | the running balance | refused, with how to filter totals | #2630 | `balance_in_where_is_refused` | yes |
 | Q-9 | Text after a `;` | F | ignored | syntax error | #2403, #2830 | `test_parse_still_refuses_text_after_a_semicolon` | yes |
 | Q-10 | Very long `OR` / `AND` chains (400 terms) | F | runs | `nesting too deep` past depth 720 | parser.rs | `expression_depth_test.rs` | yes |
-| Q-11 | `str()` of metadata and sets | O | Python repr (`{'k': 'v'}`, `frozenset()`) | cell text | #2822 | `test_str_of_meta_and_entry_is_the_cell_text` | yes |
+| Q-11 | `str()` of metadata and sets | O | Python repr (`{'k': 'v'}`, `frozenset({'t1', 't2'})`) | a map as its cell text (`{k: v}`); a set as its elements, sorted and joined with `,` (`t1,t2`), the same string as `joinstr()` and the CSV cell | #2822, #3598 | `test_str_of_meta_and_entry_is_the_cell_text`, `test_str_of_a_set_is_its_joinstr` | yes |
 | Q-13 | `lineno` shadowed by a metadata key | F | the metadata value | the real line | #2168 | `user_metadata_cannot_shadow_the_lineno_column` | test |
 | Q-14 | `id` of an entry or posting | O | a hash string | an integer | interactive.rs | `system_tables_are_described` | yes |
 | Q-15 | `render_commas` in `SELECT` text output | O | ignored | honored | output.rs | `render_commas_applies_to_every_column_kind` | yes |

@@ -154,7 +154,7 @@ fn test_entries_tags_and_links_are_null_where_the_directive_has_none() {
         column("SELECT count(*) FROM #entries WHERE tags IS NULL"),
         [Value::Integer(4)]
     );
-    // A transaction's tags stay a set; `str` lists them as the cell does.
+    // A transaction's tags stay a set; `str` lists them as `joinstr` does.
     let tagged = run("SELECT length(tags), str(tags), str(links) FROM #entries WHERE 't1' IN tags");
     assert_eq!(tagged, [vec![Value::Integer(1), s("t1"), s("l1")]]);
 }
@@ -240,7 +240,7 @@ fn test_getitem_null_container_wins_over_the_default() {
 /// does (#3598): `a,b`, and `''` for an empty set. A set's elements are
 /// sorted, as its cell is (bean-query's follow the set's hash order, which
 /// changes from run to run); a list joins in its own order. `str()` of a set
-/// keeps its `a, b` (Q-11).
+/// is the same string, `a,b` (Q-11).
 #[test]
 fn test_joinstr_joins_with_a_bare_comma() {
     let parsed = rustledger_parser::parse(
@@ -271,16 +271,54 @@ fn test_joinstr_joins_with_a_bare_comma() {
     );
     assert_eq!(
         rows[0],
-        [
-            s("a,b"),
-            s("l1,l2"),
-            s("Income:Bonus,Income:Job"),
-            s("a, b")
-        ]
+        [s("a,b"), s("l1,l2"), s("Income:Bonus,Income:Job"), s("a,b")]
     );
     assert_eq!(rows[1], [s(""), s(""), s("Income:Job"), s("")]);
     let rows = run("SELECT joinstr(accounts) FROM #transactions");
     assert_eq!(rows[0], [s("Assets:Cash,Income:Bonus,Income:Job")]);
     let rows = run("SELECT joinstr(open.currencies) FROM #accounts WHERE account = 'Assets:Cash'");
     assert_eq!(rows[0], [s("EUR,USD")]);
+}
+
+/// `str()` of a set is its `joinstr()`, on every row and every set column:
+/// sorted, joined with `,` (#3598).
+#[test]
+fn test_str_of_a_set_is_its_joinstr() {
+    let parsed = rustledger_parser::parse(
+        "2024-01-01 open Assets:Cash USD,EUR
+2024-01-01 open Income:Job
+2024-01-02 * \"pay\" #b #a #c ^l2 ^l1
+  Assets:Cash   10 USD
+  Income:Job
+2024-01-03 * \"plain\"
+  Assets:Cash   1 USD
+  Income:Job
+",
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let directives: Vec<Directive> = parsed.directives.iter().map(|d| (**d).clone()).collect();
+    let mut executor = Executor::new(&directives);
+    let mut run = |bql: &str| {
+        executor
+            .execute(&parse(bql).unwrap_or_else(|e| panic!("{bql:?}: {e}")))
+            .unwrap_or_else(|e| panic!("{bql:?}: {e}"))
+            .rows
+    };
+    let rows = run(
+        "SELECT str(tags), joinstr(tags), str(links), joinstr(links), \
+         str(accounts), joinstr(accounts) FROM #transactions",
+    );
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        for pair in row.chunks(2) {
+            assert_eq!(pair[0], pair[1], "{row:?}");
+        }
+    }
+    assert_eq!(rows[0][0], s("a,b,c"));
+    assert_eq!(rows[1][0], s(""));
+    let rows = run(
+        "SELECT str(open.currencies), joinstr(open.currencies) FROM #accounts \
+         WHERE account = 'Assets:Cash'",
+    );
+    assert_eq!(rows[0], [s("EUR,USD"), s("EUR,USD")]);
 }

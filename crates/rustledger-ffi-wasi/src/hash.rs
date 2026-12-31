@@ -90,8 +90,9 @@ fn decimal(hasher: &mut Sha256, d: rustledger_core::Decimal) {
 /// The tag is not decoration. `MetaValue`'s `Display` is lossy across variants -
 /// `Number(42)` and `Int(42)` both render `42`, and `Account("Assets:A")`
 /// renders the same as a `String` would if the quoting were dropped - so
-/// hashing the rendering would collide `key: 42` with `key: 42.0` where the
-/// parser went to deliberate trouble (#1766) to keep them distinct.
+/// hashing the rendering would collide a parsed `key: 42` (a `Number`, as
+/// beancount's `Decimal`, #3591) with a plugin-built `Int(42)`. `key: 42` and
+/// `key: 42.0` stay distinct through the decimal's scale.
 ///
 /// Written out variant by variant rather than through `Display` for the same
 /// reason `CostNumber` is below: an exhaustive match means adding a variant is

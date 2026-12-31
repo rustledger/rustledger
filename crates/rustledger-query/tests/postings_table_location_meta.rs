@@ -65,6 +65,9 @@ fn cell(value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
         Value::Integer(i) => i.to_string(),
+        // A written `lineno: 999` is a decimal, as beancount loads it (#3591);
+        // bean-query prints it `999` either way.
+        Value::Number(n) => n.to_string(),
         Value::String(s) => Path::new(s)
             .file_name()
             .map_or_else(|| s.clone(), |n| n.to_string_lossy().into_owned()),

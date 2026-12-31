@@ -599,11 +599,12 @@ fn test_commodity_precision_metadata_round_trips() {
     let Directive::Commodity(comm) = &parsed.directives[0].value else {
         panic!("expected commodity");
     };
-    // First parse: an unquoted integer literal is `Int(2)`, not a Number/string.
+    // First parse: an unquoted integer literal is a `Number` (beancount's
+    // `Decimal('2')`, #3591), not a string.
     assert_eq!(
         comm.meta.get("precision"),
-        Some(&MetaValue::Int(2)),
-        "parser must produce Int(2) for unquoted integer metadata"
+        Some(&MetaValue::Number(rust_decimal_macros::dec!(2))),
+        "parser must produce Number(2) for unquoted integer metadata"
     );
 
     // Format the directive and re-parse — the value must survive unchanged.
@@ -614,8 +615,8 @@ fn test_commodity_precision_metadata_round_trips() {
     };
     assert_eq!(
         comm2.meta.get("precision"),
-        Some(&MetaValue::Int(2)),
-        "round-tripped precision must remain Int(2); got formatted: {formatted:?}"
+        Some(&MetaValue::Number(rust_decimal_macros::dec!(2))),
+        "round-tripped precision must remain Number(2); got formatted: {formatted:?}"
     );
 }
 
@@ -2107,4 +2108,67 @@ fn account_occurrences_are_sorted_for_account_at() {
             "offset {offset}"
         );
     }
+}
+
+/// #3591: beancount 3.2.3 loads every metadata number as a `Decimal`, a whole
+/// one too, so the parser reads each as `MetaValue::Number` at all three
+/// sites: a metadata line (directive and posting), a `pushmeta`, and a
+/// `custom` value, literal or expression. The text is the number as beancount
+/// holds it (`Decimal('12')`, `Decimal('1000')`); before the fix these were
+/// `MetaValue::Int`.
+#[test]
+fn test_parse_whole_number_metadata_is_a_decimal() {
+    use rustledger_core::MetaValue;
+
+    let source = "pushmeta pm: 7\n\
+        2024-01-01 open Assets:Cash\n  oo: 3\n\
+        2024-01-01 open Income:Job\n\
+        2024-01-02 * \"pay\"\n  nn: 12\n  dd: 12.5\n  mm: -4\n  ar: 2 * 3\n  ad: 7 / 7\n  cm: 1,000\n\
+        \x20 Assets:Cash   10 USD\n    pk: 5\n  Income:Job\n\
+        2024-01-03 custom \"budget\" 5 2*3 -1\n\
+        popmeta pm:\n";
+    let parsed = parse_ok(source);
+    let number = |v: Option<&MetaValue>| match v {
+        Some(MetaValue::Number(n)) => n.to_string(),
+        other => panic!("expected a Number, got {other:?}"),
+    };
+    let mut seen = Vec::new();
+    for d in &parsed.directives {
+        match &d.value {
+            Directive::Open(o) if o.account.as_ref() == "Assets:Cash" => {
+                seen.push(("oo", number(o.meta.get("oo"))));
+            }
+            Directive::Transaction(t) => {
+                for key in ["pm", "nn", "dd", "mm", "ar", "ad", "cm"] {
+                    seen.push((key, number(t.meta.get(key))));
+                }
+                seen.push(("pk", number(t.postings[0].meta.get("pk"))));
+            }
+            Directive::Custom(c) => {
+                for v in &c.values {
+                    seen.push(("custom", number(Some(v))));
+                }
+            }
+            _ => {}
+        }
+    }
+    let seen: Vec<(&str, &str)> = seen.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // What beancount 3.2.3 loads, every one a `Decimal`.
+    assert_eq!(
+        seen,
+        [
+            ("oo", "3"),
+            ("pm", "7"),
+            ("nn", "12"),
+            ("dd", "12.5"),
+            ("mm", "-4"),
+            ("ar", "6"),
+            ("ad", "1"),
+            ("cm", "1000"),
+            ("pk", "5"),
+            // `2*3 -1` is one value, 5, as in beancount.
+            ("custom", "5"),
+            ("custom", "5"),
+        ]
+    );
 }

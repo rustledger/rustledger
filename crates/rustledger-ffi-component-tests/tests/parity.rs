@@ -342,8 +342,10 @@ fn custom_directive_values_keep_their_type_tag() -> Result<()> {
     let (mut store, inst) = instantiate()?;
     // A `custom` directive whose args have distinct types: an account and a
     // string. `meta-value` alone would flatten both to `text`; `typed-value`
-    // must preserve `value-type` ("account" vs "string").
-    let src = "2024-01-01 custom \"budget\" Assets:Cash \"monthly\"\n";
+    // must preserve `value-type` ("account" vs "string"). A whole number is
+    // `"number"`, beancount's `Decimal`, as the WIT documents; it was `"int"`
+    // (#3591).
+    let src = "2024-01-01 custom \"budget\" Assets:Cash \"monthly\" 5\n";
     let loaded = inst
         .rustledger_ledger_ledger()
         .call_load(&mut store, src, "<stdin>", false)?;
@@ -367,6 +369,11 @@ fn custom_directive_values_keep_their_type_tag() -> Result<()> {
     assert!(
         types.contains(&"string"),
         "quoted arg must keep value-type \"string\", got {types:?}",
+    );
+    assert_eq!(
+        types.last(),
+        Some(&"number"),
+        "a whole number is value-type \"number\", got {types:?}",
     );
     Ok(())
 }

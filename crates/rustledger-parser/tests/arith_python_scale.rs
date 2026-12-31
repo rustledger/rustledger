@@ -31,7 +31,6 @@ fn numbers_for(expr: &str) -> Vec<String> {
         match &d.value {
             Directive::Custom(c) => match &c.values[..] {
                 [MetaValue::Number(n)] => out.push(n.to_string()),
-                [MetaValue::Int(i)] => out.push(i.to_string()),
                 other => panic!("{expr}: custom values {other:?}"),
             },
             Directive::Transaction(t) => {

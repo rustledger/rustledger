@@ -248,15 +248,28 @@ impl Executor<'_> {
             Value::StringList(items) => Ok(Value::String(python_str_list(items))),
             // Deliberately NOT Python's repr for the rest: bean-query writes
             // `frozenset({'t1'})`, a metadata `dict` or a `Transaction(...)`
-            // dump, which name Python types rather than ledger values. They
-            // render as their cells do here, `t1, t2` and `{key: value}`
-            // (#2822).
-            Value::StringSet(_)
-            | Value::Set(_)
-            | Value::Metadata(_)
-            | Value::Object(_)
-            | Value::TableMeta(_)
-            | Value::Interval(_) => Ok(Value::String(Self::value_to_string(val))),
+            // dump, which name Python types rather than ledger values.
+            //
+            // A set reads as its elements, sorted and joined with `,`:
+            // `t1,t2`, the same string as `joinstr()` and the CSV cell
+            // (#3598). The `JOINSTR` arm in `executor/mod.rs` and
+            // `write_csv` in the CLI's `query/output.rs` join the same way;
+            // `test_str_of_a_set_is_its_joinstr` pins the agreement.
+            Value::StringSet(items) => {
+                let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
+                items.sort_unstable();
+                Ok(Value::String(items.join(",")))
+            }
+            Value::Set(items) => {
+                let mut items: Vec<String> = items.iter().map(Self::value_to_string).collect();
+                items.sort_unstable();
+                Ok(Value::String(items.join(",")))
+            }
+            // Metadata and entries render as ledger text, `{key: value}`
+            // (#2822); an interval as `1 day` (#3593).
+            Value::Metadata(_) | Value::Object(_) | Value::TableMeta(_) | Value::Interval(_) => {
+                Ok(Value::String(Self::value_to_string(val)))
+            }
             Value::Null => Ok(Value::Null),
         }
     }
@@ -274,9 +287,9 @@ impl Executor<'_> {
     /// `set`, and rledger's value is one too ([`Value::StringList`], #3592),
     /// through an alias or a subquery as well.
     ///
-    /// A whole-number metadata value (`n: 12`) is `12`: rledger's parser
-    /// reads it as an integer, where beancount 3 reads `Decimal('12')`
-    /// (compatibility.md Q-32; a parser difference, #3591).
+    /// A whole-number metadata value (`nn: 12`) is `Decimal('12')`, as
+    /// there: the parser reads every metadata number as a decimal, as
+    /// beancount 3 does (#3591). An `Integer` (`lineno`, `count(*)`) is `12`.
     ///
     /// Two deliberate differences (Q-32 too): a set's elements
     /// are in sorted order, where Python's is its hash order, which differs

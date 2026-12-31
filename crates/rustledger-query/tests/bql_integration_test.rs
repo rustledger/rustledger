@@ -5129,7 +5129,7 @@ fn test_string_joinstr() {
 
     assert_eq!(result.len(), 1);
     if let Value::String(s) = &result.rows[0][0] {
-        assert_eq!(s, "A, B, C");
+        assert_eq!(s, "A,B,C");
     }
 }
 

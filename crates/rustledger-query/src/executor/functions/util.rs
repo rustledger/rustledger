@@ -256,6 +256,39 @@ impl Executor<'_> {
         }
     }
 
+    /// Whether `func` is `repr(other_accounts)`, which bean-query renders as
+    /// a Python list: its `other_accounts` column returns a sorted list
+    /// (`sources/beancount.py`), though it types it `set`, so the repr is
+    /// `['Income:Bonus', 'Income:Job']` where `repr(tags)` is a `frozenset`.
+    /// rledger holds both as one set value, so the column the argument names
+    /// is what tells them apart. Through parentheses too; an alias of the
+    /// column in a subquery is not followed.
+    pub(crate) fn repr_reads_list(func: &FunctionCall) -> bool {
+        let mut arg = match func.args.as_slice() {
+            [arg] => arg,
+            _ => return false,
+        };
+        while let crate::ast::Expr::Paren(inner) = arg {
+            arg = inner;
+        }
+        matches!(arg, crate::ast::Expr::Column(name) if name.eq_ignore_ascii_case("other_accounts"))
+    }
+
+    /// `repr()` of a value bean-query holds as a sorted Python list (see
+    /// [`Self::repr_reads_list`]): `['Income:Bonus', 'Income:Job']`, `[]`.
+    /// Any other value as [`Self::value_to_repr`] gives it.
+    pub(crate) fn value_to_repr_list(val: &Value) -> Value {
+        match val {
+            Value::StringSet(items) => {
+                let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
+                items.sort_unstable();
+                let items: Vec<String> = items.into_iter().map(python_str_repr).collect();
+                Value::String(format!("[{}]", items.join(", ")))
+            }
+            other => Self::value_to_repr(other),
+        }
+    }
+
     /// BQL's `repr(x)`: Python's `repr()` of the value, as bean-query 0.2.0
     /// gives it (#3583). NULL for NULL, as there.
     ///
@@ -264,9 +297,12 @@ impl Executor<'_> {
     /// position and an inventory are what `str()` gives, as beancount's
     /// classes repr as they print (`10 USD`, `(10 USD)`).
     ///
+    /// `repr(other_accounts)` is a list, as there: see
+    /// [`Self::repr_reads_list`].
+    ///
     /// A whole-number metadata value (`n: 12`) is `12`: rledger's parser
     /// reads it as an integer, where beancount 3 reads `Decimal('12')`
-    /// (compatibility.md Q-32).
+    /// (compatibility.md Q-32; a parser difference, #3591).
     ///
     /// Two deliberate differences (Q-32 too): a set's elements
     /// are in sorted order, where Python's is its hash order, which differs

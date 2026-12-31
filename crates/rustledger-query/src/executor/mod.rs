@@ -2067,6 +2067,14 @@ impl<'a> Executor<'a> {
             // COALESCE short-circuits on its raw argument expressions and must
             // NOT pre-evaluate every argument, so it stays on the lazy path.
             "COALESCE" => self.eval_coalesce(func, ctx),
+            // `repr(other_accounts)` is a Python list in bean-query, whose
+            // column computes a sorted list though it types it `set`; the
+            // value here is a set like `tags`, so only the expression tells
+            // them apart (#3583).
+            "REPR" if Self::repr_reads_list(func) => {
+                let value = self.evaluate_expr(&func.args[0], ctx)?;
+                Ok(Self::value_to_repr_list(&value))
+            }
             // `WEIGHT(position)` needs the POSTING, not the evaluated argument,
             // for the same reason the META family does: the value registry has
             // already lost what the answer depends on.

@@ -555,7 +555,8 @@ Python repr (`frozenset({'t1'})`).
 
 `repr(x)` is Python's `repr()` of the value, as in bean-query:
 `Decimal('10')`, `'Assets:Cash'`, `datetime.date(2024, 1, 2)`, `1`, `True`,
-`frozenset({'t1'})` and `relativedelta(months=+1)` for an interval; an amount, a position or an
+`frozenset({'t1'})`, `['Income:Bonus', 'Income:Job']` for `other_accounts`
+(a list there) and `relativedelta(months=+1)` for an interval; an amount, a position or an
 inventory reads as `str()` gives it (`10 USD`), as beancount's classes print.
 `NULL` stays `NULL`. Two differences: a set lists its elements sorted, where
 Python's order changes from run to run, and a metadata map or an `entry`

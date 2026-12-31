@@ -255,3 +255,55 @@ fn test_repr_of_sets_maps_and_entries_deviates_deliberately() {
         );
     }
 }
+
+/// `repr(other_accounts)` is bean-query's: its column is a sorted Python
+/// list (though typed `set`), so the repr is a list, where `repr(tags)` is a
+/// `frozenset`. bean-query 0.2.0's output on this ledger, the postings
+/// written Job before Bonus, directly, in parentheses, through a subquery
+/// and as a GROUP BY key.
+#[test]
+fn test_repr_of_other_accounts_is_the_bean_query_list() {
+    const OTHERS: &str = r#"
+2024-01-01 open Assets:Cash
+2024-01-01 open Income:Job
+2024-01-01 open Income:Bonus
+
+2024-01-02 * "pay"
+  Assets:Cash   15 USD
+  Income:Job   -10 USD
+  Income:Bonus  -5 USD
+"#;
+    let parsed = rustledger_parser::parse(OTHERS);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let directives: Vec<Directive> = parsed.directives.iter().map(|d| (**d).clone()).collect();
+    let rows = |query: &str| -> Vec<String> {
+        let mut executor = Executor::new(&directives);
+        executor
+            .execute(&parse(query).expect("query parses"))
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .rows
+            .iter()
+            .map(|row| row.iter().map(cell).collect::<Vec<_>>().join("|"))
+            .collect()
+    };
+    let expected = [
+        "['Income:Bonus', 'Income:Job']",
+        "['Assets:Cash', 'Income:Bonus']",
+        "['Assets:Cash', 'Income:Job']",
+    ];
+    for query in [
+        "SELECT repr(other_accounts)",
+        "SELECT repr((other_accounts))",
+        "SELECT repr(other_accounts) FROM (SELECT other_accounts)",
+    ] {
+        assert_eq!(rows(query), expected, "{query}");
+    }
+    assert_eq!(
+        rows("SELECT account, repr(other_accounts), count(*) GROUP BY 1, 2"),
+        [
+            "Assets:Cash|['Income:Bonus', 'Income:Job']|int 1",
+            "Income:Job|['Assets:Cash', 'Income:Bonus']|int 1",
+            "Income:Bonus|['Assets:Cash', 'Income:Job']|int 1",
+        ]
+    );
+}

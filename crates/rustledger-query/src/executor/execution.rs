@@ -1122,6 +1122,13 @@ impl Executor<'_> {
             return value;
         }
 
+        // `repr(other_accounts)` passed through a subquery is still the list
+        // it is on the postings (#3583, see `repr_reads_list`).
+        if name_upper == "REPR" && Self::repr_reads_list(func) {
+            let value = self.evaluate_subquery_expr(&func.args[0], row, column_map)?;
+            return Ok(Self::value_to_repr_list(&value));
+        }
+
         // Evaluate function arguments.
         let args: Vec<Value> = func
             .args

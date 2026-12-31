@@ -830,6 +830,35 @@ bean-query answers the first `NULL` and refuses the second. An interval prints
 as `1 day` or `-2 months` in a cell and in `str()`, where bean-query prints
 `relativedelta(days=+1)`; `repr()` gives that form (Q-34).
 
+Two intervals add and subtract as `relativedelta`s do: `interval('1 day') +
+interval('2 days')` is `3 days`, `interval('1 year') + interval('1 month')`
+is `13 months`. Months (or quarters, or years) and days (or weeks) cannot be
+combined, `interval('1 month') + interval('1 day')` is an error, because an
+interval holds a single unit; bean-query gives `relativedelta(months=+1,
+days=+1)` (compatibility.md Q-37). Apply such a pair to a date one at a time:
+`date + interval('1 month') + interval('1 day')`.
+
+### date_bin
+
+`date_bin(stride, source, origin)` is the first day of the bin of `stride`
+that `source` falls in, the bins laid out from `origin`. The stride is an
+`interval()`, a string read as `interval()` reads one (`'7 days'`, `'1
+month'`, and rledger's `'month'` or `'2 quarters'`), or a number of days.
+
+- A stride of days or weeks bins by whole strides from the origin, before it
+  as after it: `date_bin('3 days', 2023-12-30, 2024-01-01)` is `2023-12-29`.
+- A stride of months, quarters or years steps from the origin, a stride at a
+  time, as bean-query does, so the bins keep the origin's day (and, for
+  years, its month): `date_bin('1 month', 2024-01-02, 2023-12-15)` is
+  `2023-12-15`, `date_bin('1 year', 2025-02-01, 2023-03-15)` is
+  `2024-03-15`. Each step clamps to the month's end and is not restored, so
+  from an origin on the 31st the bins drift: 2024-01-31, 2024-02-29,
+  2024-03-29, and on.
+- A source on a bin's first day is in that bin:
+  `date_bin('1 month', 2024-02-01, 2024-01-01)` is `2024-02-01`, where
+  bean-query answers `2024-01-01` (compatibility.md Q-36).
+- A negative stride is `NULL`, as in bean-query; a zero stride is an error.
+
 ## Tags and Links
 
 ### Filtering by Tag

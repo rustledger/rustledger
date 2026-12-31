@@ -416,16 +416,43 @@ impl Executor<'_> {
             })
     }
 
-    /// Value-core for `DATE_BIN` function (bin dates into buckets).
+    /// Value-core for `DATE_BIN`: the start of the bin of `stride` that
+    /// `source` falls in, bins laid out from `origin`.
+    ///
+    /// bean-query's `date_bin` (`query_env.py:710`), #3596:
+    ///
+    /// * A stride of days or weeks bins by the floor of `(source - origin)`
+    ///   over the stride, so a source before the origin falls in a bin that
+    ///   starts before it too.
+    /// * A stride of months, quarters or years steps from the origin, one
+    ///   stride at a time, until it passes the source (backwards when the
+    ///   source is before the origin). Each step is `relativedelta`'s clamped
+    ///   addition, so an origin on the 31st steps 2024-01-31, 2024-02-29,
+    ///   2024-03-29: the bins drift to the shortest month passed, as there.
+    ///   The bins are computed directly, not stepped, by
+    ///   [`month_stride_bin`].
+    /// * A negative stride is `NULL`, as there.
+    ///
+    /// Two deliberate differences (compatibility.md Q-36):
+    ///
+    /// * Stricter than Python: bean-query's forward loop stops on
+    ///   `n >= source`, so a source exactly on a bin boundary
+    ///   (`date_bin('1 month', 2024-02-01, 2024-01-01)`) is put in the bin
+    ///   before it (`2024-01-01`). A bin starts on its boundary here
+    ///   (`2024-02-01`), as its day strides and its own backward loop
+    ///   (`n <= source`) already have it.
+    /// * A zero stride is an error. bean-query raises `ZeroDivisionError`
+    ///   on one (its day branch divides by the stride).
+    ///
+    /// The stride is an interval, a string read as `interval(str)` reads
+    /// one, or rledger's integer count of days.
     pub(crate) fn date_bin_on_values(args: &[Value]) -> Result<Value, QueryError> {
         Self::require_args_count("DATE_BIN", args, 3)?;
 
-        let stride = match args[0].clone() {
-            Value::String(s) => s,
-            Value::Integer(days) => format!("{days} days"),
-            // bean-query's `date_bin(relativedelta, date, date)`: an
-            // `interval()` reads as the stride its cell text spells (#3593).
-            Value::Interval(interval) => interval.to_string(),
+        let stride = match &args[0] {
+            Value::Interval(interval) => interval.clone(),
+            Value::Integer(days) => Interval::new(*days, IntervalUnit::Day),
+            Value::String(text) => date_bin_stride(text)?,
             _ => {
                 return Err(QueryError::Type(
                     "DATE_BIN: first argument must be an interval, a stride string or integer days"
@@ -434,104 +461,167 @@ impl Executor<'_> {
             }
         };
 
-        let source = match args[1].clone() {
-            Value::Date(d) => d,
-            _ => {
-                return Err(QueryError::Type(
-                    "DATE_BIN: second argument must be a date".to_string(),
-                ));
-            }
+        let Value::Date(source) = args[1] else {
+            return Err(QueryError::Type(
+                "DATE_BIN: second argument must be a date".to_string(),
+            ));
+        };
+        let Value::Date(origin) = args[2] else {
+            return Err(QueryError::Type(
+                "DATE_BIN: third argument must be a date".to_string(),
+            ));
         };
 
-        let origin = match args[2].clone() {
-            Value::Date(d) => d,
-            _ => {
-                return Err(QueryError::Type(
-                    "DATE_BIN: third argument must be a date".to_string(),
-                ));
-            }
+        let out_of_range =
+            || QueryError::Evaluation("DATE_BIN: resulting date out of range".to_string());
+        let (count, months) = match stride.unit {
+            IntervalUnit::Day => (Some(stride.count), false),
+            IntervalUnit::Week => (stride.count.checked_mul(7), false),
+            IntervalUnit::Month => (Some(stride.count), true),
+            IntervalUnit::Quarter => (stride.count.checked_mul(3), true),
+            IntervalUnit::Year => (stride.count.checked_mul(12), true),
         };
-
-        // Parse stride string
-        let stride_lower = stride.to_lowercase();
-        let parts: Vec<&str> = stride_lower.split_whitespace().collect();
-
-        let (amount, unit) = match parts.as_slice() {
-            [num, unit] => {
-                let n: i64 = num.parse().map_err(|_| {
-                    QueryError::Type(format!("DATE_BIN: invalid stride number '{num}'"))
-                })?;
-                (n, *unit)
-            }
-            [unit] => (1, *unit),
-            _ => {
-                return Err(QueryError::Type(format!(
-                    "DATE_BIN: invalid stride format '{stride}'"
-                )));
-            }
-        };
-
-        // A non-positive stride amount would divide-by-zero in the bucket math
-        // below; reject it rather than panic (reachable now via eager #postings).
-        if amount <= 0 {
-            return Err(QueryError::Type(format!(
-                "DATE_BIN: stride amount must be positive, got {amount}"
-            )));
+        let count = count.ok_or_else(out_of_range)?;
+        if count == 0 {
+            return Err(QueryError::Evaluation(
+                "DATE_BIN: stride must not be zero".to_string(),
+            ));
+        }
+        if count < 0 {
+            // bean-query: `NULL` ("FIXME: this should raise an error").
+            return Ok(Value::Null);
         }
 
-        // Calculate days from origin to source
-        let days_diff = i64::from(source.since(origin).unwrap_or_default().get_days());
-
-        let sy = i32::from(source.year());
-        let sm = i32::from(source.month());
-        let oy = i32::from(origin.year());
-        let om = i32::from(origin.month());
-        let od = origin.day() as u32;
-        let amt = i32::try_from(amount)
-            .map_err(|_| QueryError::Type("DATE_BIN: stride amount too large".to_string()))?;
-
-        // Calculate binned date based on unit
-        let binned = match unit.trim_end_matches('s') {
-            "day" => {
-                let bucket = days_diff / amount;
-                add_days(origin, bucket * amount)?
-            }
-            "week" => {
-                let days_per_stride = amount * 7;
-                let bucket = days_diff / days_per_stride;
-                add_days(origin, bucket * days_per_stride)?
-            }
-            "month" => {
-                let months_diff = (sy - oy) * 12 + sm - om;
-                let bucket = months_diff / amt;
-                let total_months = om - 1 + bucket * amt;
-                let year = oy + total_months / 12;
-                let month = (total_months % 12 + 1) as u32;
-                rustledger_core::naive_date(year, month, 1).unwrap_or(origin)
-            }
-            "quarter" => {
-                let months_diff = (sy - oy) * 12 + sm - om;
-                let quarters = months_diff / (3 * amt);
-                let total_months = om - 1 + quarters * 3 * amt;
-                let year = oy + total_months / 12;
-                let month = (total_months % 12 + 1) as u32;
-                rustledger_core::naive_date(year, month, 1).unwrap_or(origin)
-            }
-            "year" => {
-                let years_diff = sy - oy;
-                let bucket = years_diff / amt;
-                let year = oy + bucket * amt;
-                rustledger_core::naive_date(year, om as u32, od).unwrap_or(origin)
-            }
-            _ => {
-                return Err(QueryError::Type(format!(
-                    "DATE_BIN: unknown unit '{unit}', expected day(s), week(s), month(s), quarter(s), or year(s)"
-                )));
-            }
-        };
-
-        Ok(Value::Date(binned))
+        if months {
+            return month_stride_bin(count, source, origin)
+                .map(Value::Date)
+                .ok_or_else(out_of_range);
+        }
+        let diff = i64::from(source.since(origin).unwrap_or_default().get_days());
+        let bin = diff.div_euclid(count) * count;
+        add_days(origin, bin).map(Value::Date)
     }
+}
+
+/// A `DATE_BIN` stride string read as bean-query's `date_bin(str, ...)`
+/// reads it, `interval(str)` (`'1 month'`), then rledger's own forms kept
+/// from before #3593: one unit (`'month'`) and a count with any unit
+/// [`IntervalUnit::parse_unit`] reads (`'2 quarters'`, `'1 Month'`), as
+/// `interval()` takes them (compatibility.md Q-33).
+fn date_bin_stride(text: &str) -> Result<Interval, QueryError> {
+    if let Some(interval) = beanquery_interval(text)? {
+        return Ok(interval);
+    }
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let (count, unit) = match parts.as_slice() {
+        [count, unit] => (
+            count.parse::<i64>().map_err(|_| {
+                QueryError::Type(format!("DATE_BIN: invalid stride number '{count}'"))
+            })?,
+            *unit,
+        ),
+        [unit] => (1, *unit),
+        _ => {
+            return Err(QueryError::Type(format!(
+                "DATE_BIN: invalid stride format '{text}'"
+            )));
+        }
+    };
+    let unit = IntervalUnit::parse_unit(unit).ok_or_else(|| {
+        QueryError::Type(format!(
+            "DATE_BIN: unknown unit '{unit}', expected day(s), week(s), month(s), quarter(s), or year(s)"
+        ))
+    })?;
+    Ok(Interval::new(count, unit))
+}
+
+/// Days in `month` (1-12) of the proleptic Gregorian `year`.
+const fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The date bean-query's `date_bin` reaches after `k` steps of `stride`
+/// months from `origin` (`step` +1 forwards, -1 backwards), each step a
+/// clamped `relativedelta` addition: `(month index, day)`, the month index
+/// being `year * 12 + month - 1`. `None` past `i64`.
+///
+/// Stepping clamps the day to each month passed and never restores it, so
+/// the day is the origin's, lowered to the shortest month among the `k`
+/// reached. That month sequence repeats every 400 years (4800 months), so
+/// at most one period of it is scanned, however large `k` is.
+fn stepped_month(origin: NaiveDate, stride: i64, step: i64, k: i64) -> Option<(i64, i64)> {
+    let start = month_index(origin);
+    let target = start.checked_add(step.checked_mul(k)?.checked_mul(stride)?)?;
+    let period = 4800 / gcd(stride, 4800);
+    let mut day = i64::from(origin.day());
+    for j in 1..=k.min(period) {
+        // `j * stride` is at most `k * stride`, which did not overflow.
+        let index = start + step * j * stride;
+        day = day.min(days_in_month(
+            index.div_euclid(12),
+            index.rem_euclid(12) + 1,
+        ));
+        if day == 28 {
+            break;
+        }
+    }
+    Some((target, day))
+}
+
+/// `year * 12 + month - 1`: months counted from year 0.
+fn month_index(date: NaiveDate) -> i64 {
+    i64::from(date.year()) * 12 + i64::from(date.month()) - 1
+}
+
+const fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// `DATE_BIN` for a positive stride of `stride` months: the last date the
+/// stepping from `origin` reaches at or before `source` (forwards), or the
+/// first at or before it (backwards), as bean-query's loops find it, but in
+/// closed form. `None` where that date is out of range.
+///
+/// Stricter than Python: bean-query's forward loop tests `n >= source`,
+/// which puts a source on a boundary in the bin before it; this one keeps
+/// it in the bin it starts (compatibility.md Q-36).
+fn month_stride_bin(stride: i64, source: NaiveDate, origin: NaiveDate) -> Option<NaiveDate> {
+    let (source_index, source_day) = (month_index(source), i64::from(source.day()));
+    let after = |(i, d): (i64, i64)| i > source_index || (i == source_index && d > source_day);
+    // Both indices are within a few hundred thousand: no overflow below.
+    let (month, day) = if source >= origin {
+        // The last step not past the source.
+        let k = (source_index - month_index(origin)) / stride;
+        let reached = stepped_month(origin, stride, 1, k)?;
+        if after(reached) {
+            stepped_month(origin, stride, 1, k - 1)?
+        } else {
+            reached
+        }
+    } else {
+        // The first step back at or before the source.
+        let distance = month_index(origin) - source_index;
+        let k = distance / stride + i64::from(distance % stride != 0);
+        let reached = stepped_month(origin, stride, -1, k)?;
+        if after(reached) {
+            stepped_month(origin, stride, -1, k + 1)?
+        } else {
+            reached
+        }
+    };
+    let year = i32::try_from(month.div_euclid(12)).ok()?;
+    let month = u32::try_from(month.rem_euclid(12) + 1).ok()?;
+    rustledger_core::naive_date(year, month, u32::try_from(day).ok()?)
 }
 
 /// bean-query's `interval(str)` pattern, with the units its code takes.

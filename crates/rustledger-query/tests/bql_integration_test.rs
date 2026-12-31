@@ -5936,24 +5936,24 @@ fn test_value_currency_string_is_rustledger_extension() {
 
 #[test]
 fn test_value_rejects_invalid_second_argument_type() {
-    // The error message should mention both accepted types (date and currency).
+    // A call no signature of `value` takes, refused in bean-query 0.2.0's
+    // words.
     let directives = make_issue_892_directives();
     let query = parse(r"SELECT value(position, 42) AS v WHERE account ~ 'Brokerage'")
         .expect("query should parse");
     let mut executor = Executor::new(&directives);
     let err = executor.execute(&query).expect_err("should reject integer");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("date") && msg.contains("currency"),
-        "error should mention both accepted types, got: {msg}"
+    assert_eq!(
+        err.to_string(),
+        r#"no function matches "value(position, int)" name and argument types"#
     );
 }
 
 #[test]
 fn test_value_rejects_invalid_second_argument_in_aggregate_context() {
     // Parallel coverage to the non-aggregate test above: the aggregate-evaluation
-    // path (evaluate_function_on_values) has its own dispatch and should reject
-    // non-date/non-string second arguments with the same error message.
+    // path (evaluate_function_on_values) should reject non-date/non-string
+    // second arguments in the same words, naming the inventory.
     let directives = make_issue_892_directives();
     let query = parse(
         r"SELECT account, value(sum(position), 42) AS v
@@ -5965,10 +5965,9 @@ fn test_value_rejects_invalid_second_argument_in_aggregate_context() {
     let err = executor
         .execute(&query)
         .expect_err("aggregate-context should reject integer too");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("date") && msg.contains("currency"),
-        "aggregate error should mention both accepted types, got: {msg}"
+    assert_eq!(
+        err.to_string(),
+        r#"no function matches "value(inventory, int)" name and argument types"#
     );
 }
 

@@ -429,7 +429,11 @@ fn test_execute_refuses_a_wildcard_argument_but_count() {
         ("PRINT FROM sum(*) = 1", "sum(*)"),
     ] {
         let err = run_err(query);
-        assert_eq!(err, format!("no function matches \"{call}\""), "{query}");
+        assert_eq!(
+            err,
+            format!("no function matches \"{call}\" name and argument types"),
+            "{query}"
+        );
     }
     for query in [
         "SELECT count(*)",
@@ -476,7 +480,7 @@ fn test_execute_refuses_an_aggregate_in_a_shorthand_filter() {
         ),
         (
             "BALANCES FROM sum(*) = 1 WHERE count(*) > 0",
-            "no function matches \"sum(*)\"",
+            "no function matches \"sum(*)\" name and argument types",
         ),
     ] {
         assert_eq!(run_err(query), error, "{query}");

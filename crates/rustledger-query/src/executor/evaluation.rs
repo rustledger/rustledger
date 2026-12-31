@@ -897,6 +897,10 @@ fn static_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> 
 /// argument types` (#2880). A window call (an rledger extension) takes `*`
 /// only for `count` too.
 ///
+/// So is a call bean-query has no function for, see [`refuse_call`]: an
+/// unknown name, a number of arguments the function does not take, or an
+/// aggregate of arguments of types it does not take.
+///
 /// The expressions are judged as bean-query compiles them, each one's
 /// operands before it, so a query wrong in two places fails with the error
 /// bean-query reports: `(date = 'x') = TRUE` names `equal(date, str)`, not
@@ -908,7 +912,7 @@ fn static_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> 
 /// lacks, [`QueryError::OperatorNotSupported`] or
 /// [`QueryError::BetweenNotSupported`] for a comparison between types that
 /// cannot be compared, [`QueryError::UnknownFunction`] naming a call such as
-/// `sum(*)` (its name lower-cased): the first of these.
+/// `sum(*)` or `dect(int)` (its name lower-cased): the first of these.
 pub(super) fn check_static_types<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
     columns: &ColumnTypes<'_>,
@@ -932,10 +936,9 @@ pub(super) fn check_static_types<'e>(
             && !name.eq_ignore_ascii_case("count")
             && args.iter().any(|a| matches!(a, Expr::Wildcard))
         {
-            refused = Some(QueryError::UnknownFunction(format!(
-                "{}(*)",
-                name.to_lowercase()
-            )));
+            refused = Some(super::signatures::no_function_matches(name, ["*"]));
+        } else if let Expr::Function(call) = expr {
+            refused = refuse_call(call, typing);
         } else if let Expr::Attribute { operand, name } = expr
             && let Some(type_name) = static_type(operand, typing)
             && let Some(attributes) = struct_attributes(type_name)
@@ -1156,6 +1159,46 @@ fn comparison_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static s
         Expr::Column(name) if name.eq_ignore_ascii_case("id") => None,
         _ => static_type(expr, typing),
     }
+}
+
+/// Refuse a call bean-query has no function for, before any row is read,
+/// as its compiler does (`_function`): `no function matches "dect(bool,
+/// bool)" name and argument types`
+/// ([`super::signatures::no_function_matches`]).
+///
+/// Only where rledger's evaluator refuses the call too, so that nothing it
+/// answers is refused here:
+///
+/// * a name [`super::signatures::FUNCTIONS`] does not have (the evaluator
+///   dispatches exactly those names);
+/// * a number of arguments the function does not take
+///   ([`super::signatures::takes_argument_count`]);
+/// * an aggregate's arguments of types none of its signatures takes, unless
+///   one is `NULL` or an untyped metadata value (`object`), which the
+///   aggregates read per row (`sum(meta('n'))` sums the numbers, where
+///   bean-query refuses `sum(object)`).
+///
+/// `test_static_call_refusals_are_refused_by_the_evaluator` holds the
+/// evaluator to the first two. Each argument's type must be known here
+/// ([`comparison_type`]). Any other function's call on arguments it does
+/// not take is left to run, where it is refused in the same words
+/// ([`Executor::evaluate_function_on_values`]): rledger takes more types
+/// than the signatures list for some (`number(position)`, `value(amount)`).
+fn refuse_call(call: &crate::ast::FunctionCall, typing: &Typing<'_, '_>) -> Option<QueryError> {
+    use super::signatures::{has_signature, no_function_matches, takes_argument_count};
+    let takes_count = takes_argument_count(&call.name, call.args.len());
+    if takes_count && !Executor::is_aggregate_function(&call.name) {
+        return None;
+    }
+    let args = call
+        .args
+        .iter()
+        .map(|arg| comparison_type(arg, typing))
+        .collect::<Option<Vec<&'static str>>>()?;
+    if takes_count && args.iter().any(|ty| matches!(*ty, "NULL" | "object")) {
+        return None;
+    }
+    (!has_signature(&call.name, &args)).then(|| no_function_matches(&call.name, args))
 }
 
 /// Refuse a comparison bean-query has no operator for, before any row is

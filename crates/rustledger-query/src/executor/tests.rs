@@ -4361,3 +4361,50 @@ fn test_prices_meta_lineno_filename_and_source_order() {
         assert_eq!(all.rows.len(), 2, "{query}");
     }
 }
+
+/// The calls the static check refuses for their name or their number of
+/// arguments (`refuse_call`, through `signatures::takes_argument_count`)
+/// are refused by the evaluator too, so the check refuses nothing rledger
+/// answers, and in bean-query's words: every argument count of every
+/// function that the count rule says it does not take, and an unknown name,
+/// each on a NULL, an integer, a string and a date.
+#[test]
+fn test_static_call_refusals_are_refused_by_the_evaluator() {
+    use super::signatures::{FUNCTIONS, takes_argument_count};
+    let directives = sample_directives();
+    let executor = Executor::new(&directives);
+    let samples = [
+        (Value::Null, "nonetype"),
+        (Value::Integer(1), "int"),
+        (Value::String("Assets:Bank:Checking".to_string()), "str"),
+        (Value::Date(date(2024, 1, 15)), "date"),
+    ];
+    let names: std::collections::BTreeSet<&str> = FUNCTIONS
+        .iter()
+        .map(|s| s.name)
+        .chain(["dect"])
+        // An aggregate is evaluated over its group, not here, and its
+        // argument count checked there; the static check refuses one with
+        // another (`tests/no_function_matches_test.rs`).
+        .filter(|name| !Executor::is_aggregate_function(name))
+        .collect();
+    let mut refused = 0;
+    for name in names {
+        for count in (0..=4).filter(|count| !takes_argument_count(name, *count)) {
+            for (sample, type_name) in &samples {
+                let args = vec![sample.clone(); count];
+                let expected = format!(
+                    r#"no function matches "{name}({})" name and argument types"#,
+                    vec![*type_name; count].join(", ")
+                );
+                match executor.evaluate_function_on_values(name, &args) {
+                    Err(error) => assert_eq!(error.to_string(), expected),
+                    Ok(value) => panic!("{name} of {args:?} answered {value:?}"),
+                }
+                refused += 1;
+            }
+        }
+    }
+    // Not vacuous: most functions take one or two counts of five.
+    assert!(refused > 1000, "{refused}");
+}

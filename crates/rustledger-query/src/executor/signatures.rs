@@ -91,12 +91,20 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("convert", &["position", "str"], "amount"),
     sig("convert", &["inventory", "str", "date"], "inventory"),
     sig("convert", &["inventory", "str"], "inventory"),
+    // rledger: a number is an amount in the target currency, and a string
+    // is read as one, `convert('100 USD', 'EUR')` (#1179).
+    sig("convert", &["decimal", "str", "date"], "amount"),
+    sig("convert", &["decimal", "str"], "amount"),
+    sig("convert", &["str", "str", "date"], "amount"),
+    sig("convert", &["str", "str"], "amount"),
     sig("cost", &["position"], "amount"),
     sig("cost", &["inventory"], "inventory"),
     // rledger: an amount is its own cost.
     sig("cost", &["amount"], "amount"),
     sig("count", &["*"], "int"),
     sig("count", &["any"], "int"),
+    // rledger: `count()` counts the rows, as `count(*)` does.
+    sig("count", &[], "int"),
     sig("currency", &["amount"], "str"),
     sig("currency_meta", &["str", "str"], "object"),
     sig("currency_meta", &["str"], "dict"),
@@ -105,6 +113,11 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("date", &["date"], "date"),
     sig("date", &["int", "int", "int"], "date"),
     sig("date_add", &["date", "int"], "date"),
+    // rledger: a whole-valued decimal is a count of days, as for `date +
+    // n` (#2324, compatibility.md Q-5), and an interval is added as `date +
+    // interval` adds it.
+    sig("date_add", &["date", "decimal"], "date"),
+    sig("date_add", &["date", "relativedelta"], "date"),
     sig("date_bin", &["relativedelta", "date", "date"], "date"),
     sig("date_bin", &["str", "date", "date"], "date"),
     sig("date_diff", &["date", "date"], "int"),
@@ -137,6 +150,8 @@ pub(super) const FUNCTIONS: &[Signature] = &[
     sig("interval", &["str"], "relativedelta"),
     // rledger's own `interval(count, unit)` (compatibility.md Q-33).
     sig("interval", &["int", "str"], "relativedelta"),
+    // rledger: of a whole-valued decimal count too.
+    sig("interval", &["decimal", "str"], "relativedelta"),
     sig("joinstr", &["set"], "str"),
     first_arg("last", &["any"]),
     sig("leaf", &["str"], "str"),
@@ -445,6 +460,74 @@ pub(super) fn function_type(name: &str, args: &[Option<&'static str>]) -> Option
     types.all(|ty| ty == Some(first)).then_some(first)
 }
 
+/// Whether a call to `name` (any case) with arguments of `args`' types
+/// matches a signature in [`FUNCTIONS`], as `types.function_lookup` finds
+/// one: some combination of the arguments' [`bases`] is a signature's
+/// argument types. `coalesce`, which bean-query compiles apart from the
+/// registry, takes any arguments here.
+///
+/// `false` for a name [`FUNCTIONS`] does not have at all, and for an
+/// argument count none of its signatures takes.
+pub(super) fn has_signature(name: &str, args: &[&'static str]) -> bool {
+    let overloads: Vec<&Signature> = FUNCTIONS
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case(name))
+        .collect();
+    if overloads
+        .iter()
+        .any(|s| matches!(s.returns, Returns::Uniform))
+    {
+        return true;
+    }
+    let overloads: Vec<&Signature> = overloads
+        .into_iter()
+        .filter(|s| s.args.len() == args.len())
+        .collect();
+    first_match(&overloads, args).is_some()
+}
+
+/// Whether rledger takes a call to `name` (any case) with `count`
+/// arguments: one of its signatures in [`FUNCTIONS`] has that many, or it is
+/// `coalesce` (any number), or `joinstr` of one or more, which rledger also
+/// takes of several values, joining them (the `JOINSTR` arm of
+/// `dispatch_function_on_values`). `false` for a name [`FUNCTIONS`] does not
+/// have.
+///
+/// `test_static_call_refusals_are_refused_by_the_evaluator` holds the
+/// evaluator to it: a call it says is not taken is refused there.
+pub(super) fn takes_argument_count(name: &str, count: usize) -> bool {
+    (name.eq_ignore_ascii_case("joinstr") && count > 0)
+        || FUNCTIONS.iter().any(|s| {
+            s.name.eq_ignore_ascii_case(name)
+                && (s.args.len() == count || matches!(s.returns, Returns::Uniform))
+        })
+}
+
+/// bean-query's error for a call to `name` with arguments of `args`' types
+/// that matches no signature (`compiler.py`, `_function`): `no function
+/// matches "length(bool, bool)" name and argument types`.
+///
+/// The name lower-cased, as bean-query's parser leaves it, and each type as
+/// that error names it, the Python class's `__name__` lower-cased. The type
+/// names here are those, but for `NULL`, whose class is `NoneType`
+/// (`nonetype`: this error does not use `types.name()`, which says `NULL`),
+/// and `set[str]` (`accounts`), whose class is a `set`. A `*` argument is
+/// `*`.
+pub(super) fn no_function_matches<'a>(
+    name: &str,
+    args: impl IntoIterator<Item = &'a str>,
+) -> crate::QueryError {
+    let args: Vec<&str> = args
+        .into_iter()
+        .map(|ty| match ty {
+            "NULL" => "nonetype",
+            "set[str]" => "set",
+            other => other,
+        })
+        .collect();
+    crate::QueryError::UnknownFunction(format!("{}({})", name.to_lowercase(), args.join(", ")))
+}
+
 /// The first of `overloads` matching some combination of the [`bases`] of
 /// `args`, the combinations in `itertools.product` order (the first
 /// argument's bases slowest), and the overloads in order for each one, as
@@ -541,7 +624,7 @@ mod tests {
 
     /// Every function name the evaluator dispatches on, lower-cased: the
     /// arms of `evaluate_function` (the per-row path) and of
-    /// `evaluate_function_on_values` (every other function).
+    /// `dispatch_function_on_values` (every other function).
     fn evaluator_function_names() -> BTreeSet<String> {
         let source = include_str!("mod.rs");
         let body = |start: &str, end: &str| -> &str {
@@ -554,7 +637,7 @@ mod tests {
         let bodies = [
             body("fn evaluate_function(", "fn evaluate_on_argument_values("),
             body(
-                "fn evaluate_function_on_values(",
+                "fn dispatch_function_on_values(",
                 "_ => Err(QueryError::UnknownFunction(name.to_string())),",
             ),
         ];

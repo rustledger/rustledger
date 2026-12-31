@@ -799,9 +799,29 @@ SELECT max(date) - min(date) AS days_covered
 
 The count has to be whole. `2026-07-01 + 0.5` is an error rather than a guess,
 because a date has day resolution; a whole-valued decimal such as `30.0` is
-fine. `date_add(date, days)` spells the same shift as a function, and
-`date + interval(n, 'day')` spells it with the unit named -- `interval` also
-takes `week`, `month`, `quarter` and `year`.
+fine. `date_add(date, days)` spells the same shift as a function.
+
+`interval('2 months')` names the unit, as in bean-query: a whole number,
+optionally signed, then whitespace, then `day`, `month` or `year`, with an
+optional `s` (`'1 day'`, `'-1 year'`, `'+12 months'`). The match is exact and
+case-sensitive, and any other string is `NULL`, not an error, so `'3 weeks'`
+and `'1 Day'` are `NULL` there and here. Adding months or years clamps to the
+month's end, as Python's `relativedelta` does: `2024-01-31 + interval('1
+month')` is `2024-02-29`.
+
+```sql
+SELECT date + interval('1 month') AS next_month
+WHERE date >= 2026-07-01 - interval('1 year')
+SELECT date_bin(interval('7 days'), date, 2026-01-05) AS week, sum(position)
+GROUP BY week
+```
+
+rledger also takes two forms of its own (compatibility.md Q-33):
+`interval('week')`, one unit (`day`, `week`, `month`, `quarter`, `year`, plural
+or one letter, any case), and `interval(3, 'week')`, a count and such a unit.
+bean-query answers the first `NULL` and refuses the second. An interval prints
+as `1 day` or `-2 months` in a cell and in `str()`, where bean-query prints
+`relativedelta(days=+1)`; `repr()` gives that form (Q-34).
 
 ## Tags and Links
 

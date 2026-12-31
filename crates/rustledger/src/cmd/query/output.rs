@@ -486,15 +486,7 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
                 }
             }
             Value::Interval(interval) => {
-                let unit_str = match interval.unit {
-                    rustledger_query::IntervalUnit::Day => "day",
-                    rustledger_query::IntervalUnit::Week => "week",
-                    rustledger_query::IntervalUnit::Month => "month",
-                    rustledger_query::IntervalUnit::Quarter => "quarter",
-                    rustledger_query::IntervalUnit::Year => "year",
-                };
-                let plural = if interval.count.abs() == 1 { "" } else { "s" };
-                let _ = write!(out, "{} {}{}", interval.count, unit_str, plural);
+                let _ = write!(out, "{interval}");
             }
             // A per-type `meta` prints without its location keys (#3517).
             Value::Object(_) | Value::TableMeta(_) => {

@@ -91,6 +91,27 @@ impl Interval {
     }
 }
 
+/// An interval's cell text, the one every text surface prints (the CLI's
+/// text and CSV cells, WASM, `str()`): `1 day`, `-2 months`, `3 quarters`.
+///
+/// Not bean-query's: its cells print the Python `repr()` of the
+/// `relativedelta` (`relativedelta(days=+1)`), which names a Python type
+/// rather than a ledger value; `repr()` gives that form here
+/// (compatibility.md Q-34).
+impl std::fmt::Display for Interval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let unit = match self.unit {
+            IntervalUnit::Day => "day",
+            IntervalUnit::Week => "week",
+            IntervalUnit::Month => "month",
+            IntervalUnit::Quarter => "quarter",
+            IntervalUnit::Year => "year",
+        };
+        let plural = if self.count.abs() == 1 { "" } else { "s" };
+        write!(f, "{} {unit}{plural}", self.count)
+    }
+}
+
 /// How a value reads as a count of days in date arithmetic.
 ///
 /// One rule, shared by the `date ± n` operators and `DATE_ADD`, so the two

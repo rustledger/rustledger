@@ -802,12 +802,18 @@ because a date has day resolution; a whole-valued decimal such as `30.0` is
 fine. `date_add(date, days)` spells the same shift as a function.
 
 `interval('2 months')` names the unit, as in bean-query: a whole number,
-optionally signed, then whitespace, then `day`, `month` or `year`, with an
-optional `s` (`'1 day'`, `'-1 year'`, `'+12 months'`). The match is exact and
-case-sensitive, and any other string is `NULL`, not an error, so `'3 weeks'`
-and `'1 Day'` are `NULL` there and here. Adding months or years clamps to the
+optionally signed, then whitespace, then `day`, `week`, `month`, `year`,
+`decade`, `century` or `millennium`, with an optional `s` (`'1 day'`, `'-1
+year'`, `'+12 months'`, `'3 weeks'`). The match is exact and case-sensitive,
+and any other string is `NULL`, not an error: `'1 Day'`, `'2 centuries'`
+(the plural is only an added `s`). Adding months or years clamps to the
 month's end, as Python's `relativedelta` does: `2024-01-31 + interval('1
 month')` is `2024-02-29`.
+
+bean-query 0.2.0 answers `NULL` for `week`, `decade`, `century` and
+`millennium`: its `interval()` has branches for them that its pattern never
+reaches. rledger reads them as those branches mean them, a week as seven days
+and the others as 10, 100 and 1000 years (compatibility.md Q-35).
 
 ```sql
 SELECT date + interval('1 month') AS next_month

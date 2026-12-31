@@ -73,8 +73,10 @@ impl Executor<'_> {
     /// `interval`): the string must be all of `([-+]?[0-9]+)\s+(day|month|year)s?`,
     /// read as Python's `re.fullmatch` reads it (case-sensitive, `\s` as
     /// `str.isspace()`), and any other string is NULL, not an error
-    /// (#3593). `interval('3 weeks')` is NULL there too: its code has week,
-    /// decade, century and millennium branches its regex never reaches.
+    /// (#3593). bean-query's code also has week, decade, century and
+    /// millennium branches its regex never reaches; rledger reads those
+    /// units (`BEANQUERY_INTERVAL`, compatibility.md Q-35), so
+    /// `interval('3 weeks')` is 21 days here and NULL there.
     ///
     /// Two forms are rledger's own, kept from before #3593 and not in
     /// bean-query (compatibility.md Q-33): `interval(unit)`, one of a unit
@@ -532,8 +534,18 @@ impl Executor<'_> {
     }
 }
 
-/// bean-query's `interval(str)` pattern, exactly as `query_env.py` writes it.
-const BEANQUERY_INTERVAL: &str = r"([-+]?[0-9]+)\s+(day|month|year)s?";
+/// bean-query's `interval(str)` pattern, with the units its code takes.
+///
+/// Stricter than Python: bean-query's `interval()` (`query_env.py:685`ff)
+/// has branches for `week`, `decade`, `century` and `millennium`, but its
+/// regex, `([-+]?[0-9]+)\s+(day|month|year)s?`, admits only `day`, `month`
+/// and `year`, so those branches are unreachable and `'3 weeks'` is NULL
+/// there. They are read here as its branches mean them (compatibility.md
+/// Q-35): a week is seven days, a decade, century and millennium 10, 100
+/// and 1000 years. The plural is still an optional `s`, as that regex
+/// writes it, so `centuries` and `millennia` do not match.
+const BEANQUERY_INTERVAL: &str =
+    r"([-+]?[0-9]+)\s+(day|week|month|year|decade|century|millennium)s?";
 
 /// [`BEANQUERY_INTERVAL`] for `re.fullmatch`: translated by
 /// [`rustledger_core::py_regex`], so `\s` is Python's `str.isspace()` and
@@ -560,14 +572,19 @@ fn beanquery_interval(text: &str) -> Result<Option<Interval>, QueryError> {
     let (Some(count), Some(unit)) = (caps.get(1), caps.get(2)) else {
         return Ok(None);
     };
-    let count: i64 = count.as_str().parse().map_err(|_| {
-        QueryError::Evaluation(format!("interval(): count out of range in '{text}'"))
-    })?;
-    let unit = match unit.as_str() {
-        "day" => IntervalUnit::Day,
-        "month" => IntervalUnit::Month,
-        _ => IntervalUnit::Year,
+    let out_of_range =
+        || QueryError::Evaluation(format!("interval(): count out of range in '{text}'"));
+    let count: i64 = count.as_str().parse().map_err(|_| out_of_range())?;
+    let (unit, factor) = match unit.as_str() {
+        "day" => (IntervalUnit::Day, 1),
+        "week" => (IntervalUnit::Week, 1),
+        "month" => (IntervalUnit::Month, 1),
+        "year" => (IntervalUnit::Year, 1),
+        "decade" => (IntervalUnit::Year, 10),
+        "century" => (IntervalUnit::Year, 100),
+        _ => (IntervalUnit::Year, 1000),
     };
+    let count = count.checked_mul(factor).ok_or_else(out_of_range)?;
     Ok(Some(Interval::new(count, unit)))
 }
 

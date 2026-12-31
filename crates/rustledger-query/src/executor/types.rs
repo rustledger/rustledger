@@ -77,16 +77,20 @@ impl Interval {
     }
 
     /// Add this interval to a date.
+    ///
+    /// `None` where the result is no date (past year 9999, or a count too
+    /// large for a span at all: `jiff::ToSpan` would panic on that, so the
+    /// span is built fallibly).
     pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
-        use jiff::ToSpan;
-
+        let span = jiff::Span::new();
         let span = match self.unit {
-            IntervalUnit::Day => self.count.days(),
-            IntervalUnit::Week => self.count.weeks(),
-            IntervalUnit::Month => self.count.months(),
-            IntervalUnit::Quarter => (self.count * 3).months(),
-            IntervalUnit::Year => self.count.years(),
-        };
+            IntervalUnit::Day => span.try_days(self.count),
+            IntervalUnit::Week => span.try_weeks(self.count),
+            IntervalUnit::Month => span.try_months(self.count),
+            IntervalUnit::Quarter => span.try_months(self.count.checked_mul(3)?),
+            IntervalUnit::Year => span.try_years(self.count),
+        }
+        .ok()?;
         date.checked_add(span).ok()
     }
 }

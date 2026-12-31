@@ -87,18 +87,67 @@ fn test_interval_string_reads_beanquery_grammar() {
         ("", "NULL"),
         // `int()` would read an Arabic-Indic digit; `[0-9]` does not.
         ("\u{0661} day", "NULL"),
-        // bean-query's code has these branches, but its regex never
-        // reaches them.
-        ("3 weeks", "NULL"),
-        ("1 week", "NULL"),
-        ("1 decade", "NULL"),
-        ("2 centuries", "NULL"),
-        ("1 millennium", "NULL"),
+        // Not a unit bean-query's code has.
         ("1 quarter", "NULL"),
     ];
     for (argument, expected) in cases {
         let query = format!("SELECT repr(interval('{argument}'))");
         assert_eq!(first(&query), *expected, "interval({argument:?})");
+    }
+}
+
+/// Stricter than Python (compatibility.md Q-35): bean-query's `interval()`
+/// has week, decade, century and millennium branches its regex never
+/// reaches, so these are NULL there. rledger reads them as those branches
+/// mean them; each expectation is `repr()` of the `relativedelta` the
+/// branch builds, and the dates are `date + relativedelta(...)` in Python.
+#[test]
+fn test_interval_string_reads_the_units_beanquery_cannot_reach() {
+    let cases: &[(&str, &str)] = &[
+        ("3 weeks", "relativedelta(days=+21)"),
+        ("1 week", "relativedelta(days=+7)"),
+        ("-2 weeks", "relativedelta(days=-14)"),
+        ("1 decade", "relativedelta(years=+10)"),
+        ("-3 decades", "relativedelta(years=-30)"),
+        ("2 century", "relativedelta(years=+200)"),
+        ("2 centurys", "relativedelta(years=+200)"),
+        ("1 millennium", "relativedelta(years=+1000)"),
+        // The plural is an optional `s`, as bean-query's regex writes it.
+        ("2 centuries", "NULL"),
+        ("2 millennia", "NULL"),
+        ("1 Week", "NULL"),
+    ];
+    for (argument, expected) in cases {
+        let query = format!("SELECT repr(interval('{argument}'))");
+        assert_eq!(first(&query), *expected, "interval({argument:?})");
+    }
+    assert_eq!(
+        first(
+            "SELECT 2024-01-02 + interval('3 weeks'), 2024-01-02 - interval('1 week'), \
+             2024-01-02 + interval('1 decade'), 2024-01-02 - interval('1 century'), \
+             2024-01-02 + interval('1 millennium'), 2024-02-29 + interval('1 decade'), \
+             2024-02-29 + interval('1 millennium'), 2024-01-31 + interval('4 weeks')"
+        ),
+        "2024-01-23|2023-12-26|2034-01-02|1924-01-02|3024-01-02|2034-02-28|3024-02-29|2024-02-28"
+    );
+}
+
+/// A count times 1000 past `i64` is the out-of-range error, not a panic, and
+/// a date past year 9999 is an error too (Python: `year ... is out of range`).
+#[test]
+fn test_interval_string_large_counts_do_not_panic() {
+    let err = run("SELECT interval('9223372036854775807 millennium')").unwrap_err();
+    assert!(err.contains("count out of range"), "{err}");
+    let err = run("SELECT interval('922337203685477581 decades')").unwrap_err();
+    assert!(err.contains("count out of range"), "{err}");
+    for query in [
+        "SELECT 2024-01-02 + interval('20 millennium')",
+        "SELECT 2024-01-02 + interval('9223372036854775 millennium')",
+        "SELECT 2024-01-02 - interval('9223372036854775807 weeks')",
+        "SELECT 2024-01-02 + interval(9223372036854775807, 'quarter')",
+        "SELECT 2024-01-02 + interval(20000, 'year')",
+    ] {
+        assert!(run(query).is_err(), "{query}");
     }
 }
 

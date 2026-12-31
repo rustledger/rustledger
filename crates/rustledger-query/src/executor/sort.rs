@@ -659,7 +659,7 @@ impl Executor<'_> {
                     .collect();
                 format!("{{{}}}", pairs.join(", "))
             }
-            Value::Interval(i) => format!("{} {:?}", i.count, i.unit),
+            Value::Interval(i) => i.to_string(),
             // `str(meta)` on a per-type table prints its location keys too,
             // as bean-query's `str()` of that dict does (#3517).
             Value::Object(obj) | Value::TableMeta(obj) => {

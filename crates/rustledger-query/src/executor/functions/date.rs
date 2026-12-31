@@ -68,27 +68,42 @@ fn parse_flexible_date(string: &str, this_year: i16) -> Option<NaiveDate> {
 
 impl Executor<'_> {
     /// Value-core for `INTERVAL` function (construct an interval).
+    ///
+    /// bean-query's one form is `interval(str)` (`query_env.py`,
+    /// `interval`): the string must be all of `([-+]?[0-9]+)\s+(day|month|year)s?`,
+    /// read as Python's `re.fullmatch` reads it (case-sensitive, `\s` as
+    /// `str.isspace()`), and any other string is NULL, not an error
+    /// (#3593). bean-query's code also has week, decade, century and
+    /// millennium branches its regex never reaches; rledger reads those
+    /// units (`BEANQUERY_INTERVAL`, compatibility.md Q-35), so
+    /// `interval('3 weeks')` is 21 days here and NULL there.
+    ///
+    /// Two forms are rledger's own, kept from before #3593 and not in
+    /// bean-query (compatibility.md Q-33): `interval(unit)`, one of a unit
+    /// [`IntervalUnit::parse_unit`] reads (`'day'`, `'week'`, `'Q'`, ...),
+    /// which bean-query answers NULL, and `interval(count, unit)`, which it
+    /// refuses (`no function matches "interval(int, str)"`). A string in
+    /// bean-query's grammar is read by bean-query's rule before the unit
+    /// form is tried, so the two cannot disagree on one.
     pub(crate) fn interval_on_values(args: &[Value]) -> Result<Value, QueryError> {
-        // interval(unit) - creates an interval of 1 unit
-        // interval(count, unit) - creates an interval of count units
         match args.len() {
             1 => {
-                let unit_str = match args[0].clone() {
+                let text = match &args[0] {
                     Value::String(s) => s,
                     _ => {
                         return Err(QueryError::Type(
-                            "interval() unit must be a string".to_string(),
+                            "interval() takes a string, such as '1 day'".to_string(),
                         ));
                     }
                 };
-                let unit = IntervalUnit::parse_unit(&unit_str).ok_or_else(|| {
-                    QueryError::InvalidArguments(
-                        "INTERVAL".to_string(),
-                        format!("invalid interval unit: {unit_str}"),
-                    )
-                })?;
-                Ok(Value::Interval(Interval::new(1, unit)))
+                if let Some(interval) = beanquery_interval(text)? {
+                    return Ok(Value::Interval(interval));
+                }
+                // rledger's own `interval(unit)` (Q-33): one unit.
+                Ok(IntervalUnit::parse_unit(text)
+                    .map_or(Value::Null, |unit| Value::Interval(Interval::new(1, unit))))
             }
+            // rledger's own `interval(count, unit)` (Q-33).
             2 => {
                 let count = match args[0].clone() {
                     Value::Integer(n) => n,
@@ -408,9 +423,13 @@ impl Executor<'_> {
         let stride = match args[0].clone() {
             Value::String(s) => s,
             Value::Integer(days) => format!("{days} days"),
+            // bean-query's `date_bin(relativedelta, date, date)`: an
+            // `interval()` reads as the stride its cell text spells (#3593).
+            Value::Interval(interval) => interval.to_string(),
             _ => {
                 return Err(QueryError::Type(
-                    "DATE_BIN: first argument must be a stride string or integer days".to_string(),
+                    "DATE_BIN: first argument must be an interval, a stride string or integer days"
+                        .to_string(),
                 ));
             }
         };
@@ -513,6 +532,60 @@ impl Executor<'_> {
 
         Ok(Value::Date(binned))
     }
+}
+
+/// bean-query's `interval(str)` pattern, with the units its code takes.
+///
+/// Stricter than Python: bean-query's `interval()` (`query_env.py:685`ff)
+/// has branches for `week`, `decade`, `century` and `millennium`, but its
+/// regex, `([-+]?[0-9]+)\s+(day|month|year)s?`, admits only `day`, `month`
+/// and `year`, so those branches are unreachable and `'3 weeks'` is NULL
+/// there. They are read here as its branches mean them (compatibility.md
+/// Q-35): a week is seven days, a decade, century and millennium 10, 100
+/// and 1000 years. The plural is still an optional `s`, as that regex
+/// writes it, so `centuries` and `millennia` do not match.
+const BEANQUERY_INTERVAL: &str =
+    r"([-+]?[0-9]+)\s+(day|week|month|year|decade|century|millennium)s?";
+
+/// [`BEANQUERY_INTERVAL`] for `re.fullmatch`: translated by
+/// [`rustledger_core::py_regex`], so `\s` is Python's `str.isspace()` and
+/// `[0-9]` the ASCII digits only (`int()` would read `١`, the regex does not).
+static BEANQUERY_INTERVAL_FULL: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| {
+        let translated = rustledger_core::py_regex::translate(BEANQUERY_INTERVAL)
+            .expect("bean-query's interval pattern is a valid Python regex");
+        regex::Regex::new(&format!(r"\A(?:{translated})\z"))
+            .expect("the translated interval pattern compiles")
+    });
+
+/// `text` read as bean-query's `interval(str)` reads it: `None` where its
+/// `re.fullmatch` fails (bean-query's NULL), else the interval.
+///
+/// # Errors
+///
+/// A count past `i64`, which Python's `int` holds and rledger's interval
+/// does not; no date is that many days, months or years from another.
+fn beanquery_interval(text: &str) -> Result<Option<Interval>, QueryError> {
+    let Some(caps) = BEANQUERY_INTERVAL_FULL.captures(text) else {
+        return Ok(None);
+    };
+    let (Some(count), Some(unit)) = (caps.get(1), caps.get(2)) else {
+        return Ok(None);
+    };
+    let out_of_range =
+        || QueryError::Evaluation(format!("interval(): count out of range in '{text}'"));
+    let count: i64 = count.as_str().parse().map_err(|_| out_of_range())?;
+    let (unit, factor) = match unit.as_str() {
+        "day" => (IntervalUnit::Day, 1),
+        "week" => (IntervalUnit::Week, 1),
+        "month" => (IntervalUnit::Month, 1),
+        "year" => (IntervalUnit::Year, 1),
+        "decade" => (IntervalUnit::Year, 10),
+        "century" => (IntervalUnit::Year, 100),
+        _ => (IntervalUnit::Year, 1000),
+    };
+    let count = count.checked_mul(factor).ok_or_else(out_of_range)?;
+    Ok(Some(Interval::new(count, unit)))
 }
 
 /// Add `days` to `date`, returning a graceful error instead of panicking when

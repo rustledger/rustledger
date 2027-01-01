@@ -112,7 +112,11 @@ pub fn run_with_writer<W: std::io::Write>(
 ) -> Result<ExitCode> {
     let messages = &mut Messages::new(err, warnings);
     let mut findings = Vec::new();
-    // A transaction read through several inputs is reported once.
+    // A transaction read through several inputs is reported once. Only a
+    // reported occurrence enters the set: an input that has nothing to say
+    // about a transaction (an included file linted on its own, where its
+    // transactions have no includer's before them) must not silence a later
+    // input that finds it out of order.
     let mut reported: HashSet<(PathBuf, usize)> = HashSet::new();
     for path in &args.files {
         let loaded = load_source(path)?;
@@ -132,22 +136,25 @@ pub fn run_with_writer<W: std::io::Write>(
             let source = loaded.source_map.get(spanned.file_id as usize);
             let file = source.map(|f| f.display_path().display().to_string());
             let line = source.map(|f| f.line_col(spanned.span.start()).0);
-            let new = source.is_none_or(|f| {
-                reported.insert((f.display_path().to_path_buf(), spanned.span.start()))
-            });
-            let finding = |kind, message| Finding {
-                kind,
-                file: file.clone(),
-                line,
-                message,
+            let occurrence = source.map(|f| (f.display_path().to_path_buf(), spanned.span.start()));
+            let mut report = |kind, message| {
+                if occurrence
+                    .as_ref()
+                    .is_none_or(|key| reported.insert(key.clone()))
+                {
+                    findings.push(Finding {
+                        kind,
+                        file: file.clone(),
+                        line,
+                        message,
+                    });
+                }
             };
             let time = match txn.meta.get("time") {
                 None => continue,
                 Some(MetaValue::String(s)) => s.as_str(),
                 Some(_) => {
-                    if new {
-                        findings.push(finding("invalid-time", "time is not a string".into()));
-                    }
+                    report("invalid-time", "time is not a string".into());
                     continue;
                 }
             };
@@ -156,9 +163,7 @@ pub fn run_with_writer<W: std::io::Write>(
             let at = match rustledger_core::parse_rfc3339_instant(time) {
                 Ok(at) => at,
                 Err(e) => {
-                    if new {
-                        findings.push(finding("invalid-time", format!("time {time:?}: {e}")));
-                    }
+                    report("invalid-time", format!("time {time:?}: {e}"));
                     continue;
                 }
             };
@@ -190,8 +195,8 @@ pub fn run_with_writer<W: std::io::Write>(
                     }
                 }
             }
-            if let (Some(message), true) = (inversion, new) {
-                findings.push(finding("out-of-order", message));
+            if let Some(message) = inversion {
+                report("out-of-order", message);
             }
         }
     }
@@ -481,6 +486,63 @@ mod tests {
         );
         // The same transactions through two inputs are reported once.
         let out = lint(&[&main, &main]);
+        assert!(out.contains("1 finding(s)"), "{out}");
+    }
+
+    /// An included file and its includer, both named on the command line:
+    /// `b` alone has nothing before its transaction, `a` books `a`'s own
+    /// transaction (10:00) before `b`'s (09:00), which is the finding.
+    fn included_pair(dir: &Path) -> (PathBuf, PathBuf) {
+        let (a, b) = (dir.join("to_a.beancount"), dir.join("to_b.beancount"));
+        let t = |desc: &str, time: &str| {
+            format!(
+                "2024-01-15 * \"{desc}\"\n  time: \"{time}\"\n  Assets:Cash  -1 USD\n  Expenses:Food\n"
+            )
+        };
+        std::fs::write(&b, t("in b", "2024-01-15T09:00:00Z")).unwrap();
+        std::fs::write(
+            &a,
+            format!(
+                "include \"to_b.beancount\"\n{OPEN}{}",
+                t("in a", "2024-01-15T10:00:00Z")
+            ),
+        )
+        .unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn test_run_with_writer_included_file_first_does_not_silence_includer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = included_pair(dir.path());
+        // Every argument order reports the one finding, once, at b's
+        // transaction. Linting `b` first used to mark its transaction as
+        // reported although `b` alone found nothing, so `a` was silenced.
+        for files in [vec![&a], vec![&a, &b], vec![&b, &a]] {
+            let files: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
+            let out = lint(&files);
+            assert_eq!(out.matches("out-of-order").count(), 1, "{files:?}: {out}");
+            assert!(
+                out.contains("to_b.beancount:1: out-of-order") && out.contains("1 finding(s)"),
+                "{files:?}: {out}"
+            );
+        }
+        // `b` on its own has nothing before its transaction.
+        let out = lint(&[&b]);
+        assert!(out.contains("No transactions out of time order"), "{out}");
+    }
+
+    #[test]
+    fn test_run_with_writer_reports_each_occurrence_once_across_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = included_pair(dir.path());
+        // Through every input that includes it, however many times named.
+        let out = lint(&[&b, &a, &b, &a]);
+        assert_eq!(out.matches("out-of-order").count(), 1, "{out}");
+        // An invalid time, found by every input that reads it, once too.
+        std::fs::write(&b, txn("2024-01-15", Some("09:00"), "Expenses:Food")).unwrap();
+        let out = lint(&[&b, &a, &b]);
+        assert_eq!(out.matches("invalid-time").count(), 1, "{out}");
         assert!(out.contains("1 finding(s)"), "{out}");
     }
 }

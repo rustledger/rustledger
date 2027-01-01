@@ -388,21 +388,17 @@ fn semantic_validation_errors(
     // Late over it counted its unbooked postings into the balances, so a
     // balance after a refused STRICT reduction reported a different
     // accumulated amount from `rledger check` and bean-check (#2937).
-    let booked: std::borrow::Cow<'_, [rustledger_core::Spanned<Directive>]> =
-        if loaded.booking_refused.is_empty() {
-            std::borrow::Cow::Borrowed(&loaded.spanned_directives)
-        } else {
-            let mut booked = Vec::with_capacity(loaded.spanned_directives.len());
-            for (index, directive) in loaded.spanned_directives.iter().enumerate() {
-                if loaded.booking_refused.binary_search(&index).is_ok() {
-                    session.note_refused_by_booking(directive);
-                } else {
-                    booked.push(directive.clone());
-                }
-            }
-            std::borrow::Cow::Owned(booked)
-        };
-    let (session, late) = session.run_late_spanned(&booked, today);
+    for &index in &loaded.booking_refused {
+        if let Some(directive) = loaded.spanned_directives.get(index) {
+            session.note_refused_by_booking(directive);
+        }
+    }
+    // Late over the stream the validating loader gives it, kept from before
+    // `finalize` (it leaves the refused transactions out): over the finalized
+    // `spanned_directives`, whose `@@` totals are normalized to per-unit
+    // prices, the exact balance check weighed a rounded quotient and reported
+    // an imbalance `check` does not (#3604).
+    let (session, late) = session.run_late_spanned(&loaded.late_directives, today);
     verrs.extend(late);
     // Capture the per-balance computed results (#1663) before `finalize` consumes
     // the session.

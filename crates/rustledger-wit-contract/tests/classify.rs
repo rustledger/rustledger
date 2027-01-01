@@ -352,7 +352,7 @@ fn test_to_markdown_lists_breaking_then_folds_additions() {
     let md = r.to_markdown();
     assert!(md.starts_with("## Breaking WIT contract changes (`t:contract@1.0.0` -> `@2.0.0`)"));
     assert!(md.contains("\n- `api.en.s`: case added\n"), "{md}");
-    assert!(md.contains("<details><summary>Compatible WIT additions (1)</summary>"));
+    assert!(md.contains("<details><summary>Compatible WIT changes (1)</summary>"));
     assert!(md.contains("- `api.extra`: function added: `func()`"));
 }
 

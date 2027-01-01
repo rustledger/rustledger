@@ -73,7 +73,7 @@ rustledger owns it, not its embedders. That version is checked automatically:
   with the previous release tag, refuses a breaking change without the bump
   (dry runs included), and hands its list to the `Create Release` job, which
   puts it into the release notes under **Breaking WIT contract changes
-  (`rustledger:ledger@<old>` -> `@<new>`)**, with the compatible additions
+  (`rustledger:ledger@<old>` -> `@<new>`)**, with the compatible changes
   folded underneath. Nothing to write by hand; to preview it in the release
   PR, run:
 

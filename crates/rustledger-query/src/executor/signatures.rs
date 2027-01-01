@@ -635,11 +635,82 @@ fn first_match<'s>(overloads: &[&'s Signature], args: &[&'static str]) -> Option
     found.map(|(_, signature)| signature)
 }
 
+/// Whether `name` may be a function some signature of which gives an
+/// untyped metadata value or its first argument's type: `false` rules out
+/// [`returns_object`] and [`returns_first_argument`] for it, `true` leaves
+/// them to read its signatures.
+///
+/// The evaluator asks both of each operand of every comparison and
+/// arithmetic operation on every row (`is_untyped`, through
+/// `Executor::binary_op_on_operands`), so this must not scan the registry:
+/// scanning it for `abs` and `year` twice a row cost a query comparing them
+/// half again its instructions. A call is answered by its name's length and
+/// first letter ([`UNTYPED_FIRST_LETTERS`], found in [`FUNCTIONS`] when
+/// compiling), which rule out every function but those and the few that
+/// share both with one of them.
+#[inline]
+pub(super) fn may_be_untyped(name: &str) -> bool {
+    match (
+        UNTYPED_FIRST_LETTERS.get(name.len()),
+        letter_bit(name.as_bytes()),
+    ) {
+        (Some(letters), Some(bit)) => letters & bit != 0,
+        _ => true,
+    }
+}
+
+/// For each name length below 32, the first letters ([`letter_bit`]) of the
+/// functions that long some signature of which gives `object` or its first
+/// argument's type ([`may_be_untyped`]); every letter of every length when
+/// one of their names is longer or starts with no letter.
+const UNTYPED_FIRST_LETTERS: [u32; 32] = untyped_first_letters();
+
+/// [`UNTYPED_FIRST_LETTERS`], found in [`FUNCTIONS`].
+const fn untyped_first_letters() -> [u32; 32] {
+    let mut letters = [0; 32];
+    let mut i = 0;
+    while i < FUNCTIONS.len() {
+        let signature = &FUNCTIONS[i];
+        let untyped = match signature.returns {
+            Returns::Argument(0) => true,
+            Returns::Type(ty) => ty.eq_ignore_ascii_case("object"),
+            _ => false,
+        };
+        if untyped {
+            let name = signature.name.as_bytes();
+            match letter_bit(name) {
+                Some(bit) if name.len() < letters.len() => letters[name.len()] |= bit,
+                _ => return [u32::MAX; 32],
+            }
+        }
+        i += 1;
+    }
+    letters
+}
+
+/// The bit of `name`'s first letter, `a` to `z` in any case, in a set of
+/// first letters ([`UNTYPED_FIRST_LETTERS`]); `None` for any other first
+/// character.
+const fn letter_bit(name: &[u8]) -> Option<u32> {
+    let [first, ..] = name else {
+        return None;
+    };
+    let first = first.to_ascii_lowercase();
+    if first.is_ascii_lowercase() {
+        Some(1 << (first - b'a'))
+    } else {
+        None
+    }
+}
+
 /// Whether every signature of `name` taking `arity` arguments gives an
 /// untyped metadata value (`object`), so that a call of it is one whatever
 /// its arguments: `meta(key)`, `getitem(map, key)`, the two-argument
 /// `open_meta`. `false` when there is no such signature.
 pub(super) fn returns_object(name: &str, arity: usize) -> bool {
+    if !may_be_untyped(name) {
+        return false;
+    }
     let mut overloads = FUNCTIONS
         .iter()
         .filter(|s| s.name.eq_ignore_ascii_case(name) && s.takes(arity))
@@ -650,6 +721,9 @@ pub(super) fn returns_object(name: &str, arity: usize) -> bool {
 /// Whether every signature of `name` taking `arity` arguments gives its
 /// first argument's type: `first`, `last`, `min` and `max`.
 pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
+    if !may_be_untyped(name) {
+        return false;
+    }
     let mut overloads = FUNCTIONS
         .iter()
         .filter(|s| s.name.eq_ignore_ascii_case(name) && s.takes(arity))
@@ -661,7 +735,8 @@ pub(super) fn returns_first_argument(name: &str, arity: usize) -> bool {
 mod tests {
     use super::{
         FUNCTIONS, OPERATORS, REPEATED, Returns, Signature, accepts, bases, binary_operator_type,
-        first_match, function_type, has_signature, takes_argument_count, unary_operator_type,
+        first_match, function_type, has_signature, may_be_untyped, returns_first_argument,
+        returns_object, takes_argument_count, unary_operator_type,
     };
     use std::collections::BTreeSet;
 
@@ -731,6 +806,65 @@ mod tests {
             Returns::Argument(index) => format!("${}", index + 1),
             Returns::Uniform => "uniform".to_string(),
             Returns::Refused => "refused".to_string(),
+        }
+    }
+
+    /// The filter in front of [`returns_object`] and
+    /// [`returns_first_argument`] admits every function some signature of
+    /// which gives `object` or its first argument's type, in any case, and
+    /// rules out `abs` and `year`, so the two answer as a scan of the whole
+    /// registry does and the calls a query compares most are answered
+    /// without one.
+    #[test]
+    fn test_may_be_untyped_admits_every_untyped_function() {
+        let mut names: Vec<String> = FUNCTIONS.iter().map(|s| s.name.to_string()).collect();
+        names.extend(FUNCTIONS.iter().map(|s| s.name.to_uppercase()));
+        names.extend(
+            [
+                "",
+                "m",
+                "metas",
+                "xmeta",
+                "_meta",
+                "9meta",
+                "métá",
+                "Meta",
+                "getitemgetitemgetitemgetitemget",
+                "getitemgetitemgetitemgetitemgetitem",
+            ]
+            .map(String::from),
+        );
+        for name in &names {
+            let untyped = FUNCTIONS.iter().any(|s| {
+                s.name.eq_ignore_ascii_case(name)
+                    && matches!(s.returns, Returns::Type("object") | Returns::Argument(0))
+            });
+            assert!(may_be_untyped(name) || !untyped, "{name}");
+            for arity in 0..4 {
+                let every = |returns: Returns| {
+                    let mut overloads = FUNCTIONS
+                        .iter()
+                        .filter(|s| s.name.eq_ignore_ascii_case(name) && s.takes(arity))
+                        .peekable();
+                    overloads.peek().is_some() && overloads.all(|s| s.returns == returns)
+                };
+                assert_eq!(
+                    returns_object(name, arity),
+                    every(Returns::Type("object")),
+                    "{name}/{arity}"
+                );
+                assert_eq!(
+                    returns_first_argument(name, arity),
+                    every(Returns::Argument(0)),
+                    "{name}/{arity}"
+                );
+            }
+        }
+        for name in ["META", "First", "getitem", "posting_meta"] {
+            assert!(may_be_untyped(name), "{name}");
+        }
+        for name in ["abs", "YEAR", "length", "month", "round", "upper"] {
+            assert!(!may_be_untyped(name), "{name}");
         }
     }
 

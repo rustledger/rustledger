@@ -196,6 +196,14 @@ pub struct ProcessedLedger {
     /// posting that booking fills in is reported as `rledger check` reports
     /// it (#3001). Empty when the source did not load.
     pub pre_booking: Vec<rustledger_core::Spanned<Directive>>,
+    /// The stream the validating loader's Late phase runs on: booked, regular
+    /// plugins applied, the refused transactions set aside, `@@` totals as
+    /// written ([`rustledger_loader::Ledger::late_directives`]).
+    /// [`run_validation`] runs Late over it: over `directives`, whose `@@`
+    /// totals are normalized to per-unit prices, the exact balance check
+    /// reported the quotient's rounding as an imbalance `rledger check` does
+    /// not report (#3604). Empty when the source did not load.
+    pub late: Vec<rustledger_core::Spanned<Directive>>,
     pub options: LedgerOptions,
     pub errors: Vec<Error>,
     /// Option diagnostics (E7001, E7002, E7003, E7009, ...), kept apart from
@@ -377,6 +385,7 @@ pub fn load_and_book(source: &str) -> ProcessedLedger {
                 source_map: rustledger_loader::SourceMap::new(),
                 booking_refused: Vec::new(),
                 pre_booking: Vec::new(),
+                late: Vec::new(),
                 options,
                 errors: vec![Error::new(format!("Load error: {e}"))],
                 query_option_errors: option_errors.clone(),
@@ -421,6 +430,7 @@ pub fn load_and_book(source: &str) -> ProcessedLedger {
     let load_options = LoadOptions {
         validate: false,
         retain_pre_booking_directives: true,
+        retain_late_directives: true,
         ..Default::default()
     };
 
@@ -443,6 +453,7 @@ pub fn load_and_book(source: &str) -> ProcessedLedger {
             let restated_e3002_lines = restated_e3002_lines(&ledger);
             let booking_refused = ledger.booking_refused;
             let pre_booking = ledger.pre_booking_directives;
+            let late = ledger.late_directives;
             let source_map = ledger.source_map;
             let (directives, directive_spans) = ledger
                 .directives
@@ -471,6 +482,7 @@ pub fn load_and_book(source: &str) -> ProcessedLedger {
                 source_map,
                 booking_refused,
                 pre_booking,
+                late,
                 options,
                 errors,
                 option_errors,
@@ -491,6 +503,7 @@ pub fn load_and_book(source: &str) -> ProcessedLedger {
                 source_map: rustledger_loader::SourceMap::new(),
                 booking_refused: Vec::new(),
                 pre_booking: Vec::new(),
+                late: Vec::new(),
                 options,
                 errors,
                 query_option_errors: option_errors.clone(),
@@ -540,7 +553,9 @@ pub fn reported_ledger_errors(
 /// ([`rustledger_loader::Ledger::booking_refused`]): Early sees it as written
 /// and Late does not, and the session reports the account errors Early held
 /// for it, as `process` does. Early runs over the stream as written
-/// ([`ProcessedLedger::pre_booking`]), as `process` runs it (#3001). This
+/// ([`ProcessedLedger::pre_booking`]), as `process` runs it (#3001), and Late
+/// over the stream `process` gives it ([`ProcessedLedger::late`]), before
+/// its `@@` totals are normalized (#3604). This
 /// used to return nothing on any severity-error in `load.errors`, so a
 /// STRICT ledger with an ambiguous reduction reported its booking error and
 /// not the `Balance failed` that follows it, which `check` and bean-check
@@ -584,7 +599,6 @@ pub fn run_validation(load: &ProcessedLedger) -> Vec<Error> {
     // With the kept spans, as `rledger check` and the FFI validate: the pad
     // rule reads them as beancount's line order, so an "Attempt to pad an
     // entry with cost" lists tied positions as they do (#2901).
-    let refused = |index: &usize| load.booking_refused.binary_search(index).is_ok();
     // `load_and_book` keeps one span per directive (it unzips them from the
     // loader's stream), so the spans always line up; the refused indices are
     // positions in that same stream, and a refused transaction is noted by its
@@ -594,21 +608,25 @@ pub fn run_validation(load: &ProcessedLedger) -> Vec<Error> {
         load.directives.len(),
         "load_and_book keeps one span per directive"
     );
-    let spanned = spanned_directives(&load.directives, &load.directive_spans);
     // Early over the stream as written, Late over the booked one, the two
     // streams the validating loader gives them: Early over the booked stream
     // saw elided amounts already filled in, so an E3002 on a transaction
-    // booking still books was never reported here (#3001).
+    // booking still books was never reported here (#3001). Late over the
+    // finalized stream (`directives`) weighed its `@@` totals as normalized
+    // per-unit prices, a rounded quotient, so the exact balance check
+    // reported an imbalance `check` does not (#3604): it runs over the
+    // stream `process` kept from before `finalize`, which already leaves the
+    // refused transactions out.
     let (mut session, mut errors) = session.run_early_spanned(&load.pre_booking, today);
-    let mut booked = Vec::with_capacity(spanned.len());
-    for (index, directive) in spanned.into_iter().enumerate() {
-        if refused(&index) {
-            session.note_refused_by_booking(&directive);
-        } else {
-            booked.push(directive);
+    if !load.booking_refused.is_empty() {
+        let spanned = spanned_directives(&load.directives, &load.directive_spans);
+        for &index in &load.booking_refused {
+            if let Some(directive) = spanned.get(index) {
+                session.note_refused_by_booking(directive);
+            }
         }
     }
-    let (session, late_errs) = session.run_late_spanned(&booked, today);
+    let (session, late_errs) = session.run_late_spanned(&load.late, today);
     errors.extend(late_errs);
     errors.extend(session.finalize());
 

@@ -30,6 +30,15 @@
 //! surfaces, the corpus files, the codes it takes out of the comparison and
 //! why. Every entry must still be needed, so a fixed divergence fails here
 //! until its entry goes.
+//!
+//! The corpus includes the fetched compatibility files
+//! (`scripts/fetch-compat-test-files.sh`) when they are present; an entry
+//! naming one of them applies only then. Unoptimized, the whole corpus takes
+//! most of an hour, optimized (`--release`) seconds:
+//! `SURFACE_PARITY_FILTER=<substring>[,<substring>...]` runs only the ledgers
+//! whose name contains one, and `SURFACE_PARITY_REQUIRE_CORPUS=1` fails the
+//! run when the fetched files are missing (the `compat.yml` step that runs it
+//! on them).
 
 #![allow(missing_docs)]
 
@@ -110,8 +119,24 @@ const ALLOWED: &[Allowed] = &[
             (UC_PLUGIN_IMPORT, "E8004", 0),
             (MISSPELLED_PLUGIN, "E8004", 0),
             (MISSPELLED_PLUGIN_CONFIG, "E8004", 0),
+            (LAZY_BALANCE_EXTENDED, "E8004", 0),
+            (LAZY_CURRENCIES_USED, "E8004", 0),
+            (LAZY_TAG_FROM_EVENTS, "E8004", 0),
+            (WILEYKESTNER_PLUGIN, "E8004", 0),
+            (BUDGET_FREEDOM, "E8004", 0),
+            (LIMA_GRAMMAR_PLUGIN, "E8004", 0),
+            (LIMA_PLUGIN, "E8004", 0),
+            (LIMA_PLUGIN_CONFIG, "E8004", 0),
         ],
         surface: &[
+            (LAZY_BALANCE_EXTENDED, "E8006", 3),
+            (LAZY_CURRENCIES_USED, "E8006", 1),
+            (LAZY_TAG_FROM_EVENTS, "E8006", 1),
+            (WILEYKESTNER_PLUGIN, "E8006", 5),
+            (BUDGET_FREEDOM, "E8006", 4),
+            (LIMA_GRAMMAR_PLUGIN, "E8006", 2),
+            (LIMA_PLUGIN, "E8006", 1),
+            (LIMA_PLUGIN_CONFIG, "E8006", 1),
             (UC_PLUGIN_IMPORT, "E8006", 1),
             (MISSPELLED_PLUGIN, "E8006", 1),
             (MISSPELLED_PLUGIN_CONFIG, "E8006", 1),
@@ -141,6 +166,17 @@ const ALLOWED: &[Allowed] = &[
             (OPTION_LIST, "E7006", 1),
             (OPTION_LIST, "E7006", 2),
             (OPTION_LIST, "E7006", 3),
+            (LIMA_OPTION_LIST, "E7006", 1),
+            (LIMA_OPTION_LIST, "E7006", 2),
+            (LIMA_OPTION_LIST, "E7006", 3),
+            (LIMA_DUPLICATE_OPTIONS, "E7006", 6),
+            (LIMA_DUPLICATE_OPTIONS, "E7006", 7),
+            (LIMA_ERROR_INCLUDES, "E7006", 3),
+            (LIMA_INCLUDES, "E7006", 3),
+            (LIMA_INCLUDES_INCLUDED, "E7006", 1),
+            (LIMA_INCLUDES_INCLUDED, "E7006", 3),
+            (LIMA_OPTIONS, "E7006", 20),
+            (LIMA_OPTIONS, "E7006", 21),
         ],
         surface: &[],
         reason: "No disk: `option \"documents\"` roots are not checked (E7006) nor \
@@ -173,8 +209,20 @@ const ALLOWED: &[Allowed] = &[
             ],
             VFS,
         ],
-        check: &[(UC_DOC_MISSING_FILE, "E8001", 2)],
-        surface: &[(UC_DOC_MISSING_FILE, "E8001", 2)],
+        check: &[
+            (UC_DOC_MISSING_FILE, "E8001", 2),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
+            (LIMA_FULL, "E8001", 88),
+        ],
+        surface: &[
+            (UC_DOC_MISSING_FILE, "E8001", 2),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
+            (LIMA_FULL, "E8001", 88),
+        ],
         reason: "No disk: E8001 names the path the loader stored, resolved next to \
                  the directive's file (#3482), which `check` spells from the \
                  directory the file was opened from. A source string has no file, \
@@ -200,6 +248,18 @@ const ALLOWED: &[Allowed] = &[
     Allowed {
         surfaces: &[&["ffi validate-file"]],
         check: &[
+            (LIMA_INCLUDE_ABSOLUTE, "E0001", 1),
+            (LIMA_INCLUDE_NO_SUCH_FILE, "E0001", 10),
+            (LIMA_INCLUDE_CYCLE_INCLUDED, "E0001", 5),
+            (LIMA_INCLUDE_CYCLE_INCLUDED1, "E0001", 1),
+            (BLOG_LALIT_NET, "E0001", 8),
+            (BLOG_LALIT_NET, "E0001", 9),
+            (BLOG_TOTAL_NET, "E0001", 10),
+            (BLOG_TOTAL_NET, "E0001", 11),
+            (BLOG_TOTAL_NET, "E0001", 14),
+            (BLOG_TOTAL_NET, "E0001", 15),
+            (BLOG_WIFE_NET, "E0001", 8),
+            (BLOG_WIFE_NET, "E0001", 9),
             (PATH_TRAVERSAL, "P0012", ANY_LINE),
             (INCLUDE_ABSOLUTE, "E0001", 1),
             (INCLUDE_CYCLE_INCLUDED, "E0004", 1),
@@ -207,6 +267,18 @@ const ALLOWED: &[Allowed] = &[
             (INCLUDE_CYCLE_INCLUDED, "E1001", 3),
         ],
         surface: &[
+            (LIMA_INCLUDE_ABSOLUTE, "E0003", 1),
+            (LIMA_INCLUDE_NO_SUCH_FILE, "E0003", 10),
+            (LIMA_INCLUDE_CYCLE_INCLUDED, "E0003", 5),
+            (LIMA_INCLUDE_CYCLE_INCLUDED1, "E0003", 1),
+            (BLOG_LALIT_NET, "E0003", 8),
+            (BLOG_LALIT_NET, "E0003", 9),
+            (BLOG_TOTAL_NET, "E0003", 10),
+            (BLOG_TOTAL_NET, "E0003", 11),
+            (BLOG_TOTAL_NET, "E0003", 14),
+            (BLOG_TOTAL_NET, "E0003", 15),
+            (BLOG_WIFE_NET, "E0003", 8),
+            (BLOG_WIFE_NET, "E0003", 9),
             (PATH_TRAVERSAL, "E0003", 5),
             (INCLUDE_ABSOLUTE, "E0003", 1),
             (INCLUDE_CYCLE_INCLUDED, "E0003", 1),
@@ -220,27 +292,29 @@ const ALLOWED: &[Allowed] = &[
         check: &[
             (CYCLE_A, "E0002", 2),
             (CYCLE_B, "E0002", 2),
-            (MISSING_INCLUDE, "E0001", 2),
             (INCLUDE_ABSOLUTE, "E0001", 1),
+            (LIMA_INCLUDE_ABSOLUTE, "E0001", 1),
+            (LIMA_INCLUDE_NO_SUCH_FILE, "E0001", 10),
             (INCLUDE_CYCLE, "E0004", 1),
             (INCLUDE_DUPLICATE, "E0004", 1),
-            (INCLUDE_RELATIVE, "E0001", 1),
             (UC_DUPLICATE_INCLUDE, "E0004", 1),
         ],
         surface: &[
             (CYCLE_A, "E0002", 2),
             (CYCLE_B, "E0002", 2),
-            (MISSING_INCLUDE, "E0001", 2),
             (INCLUDE_ABSOLUTE, "E0001", 1),
+            (LIMA_INCLUDE_ABSOLUTE, "E0001", 1),
+            (LIMA_INCLUDE_NO_SUCH_FILE, "E0001", 10),
             (INCLUDE_CYCLE, "E0004", 1),
             (INCLUDE_DUPLICATE, "E0004", 1),
-            (INCLUDE_RELATIVE, "E0001", 1),
             (UC_DUPLICATE_INCLUDE, "E0004", 1),
         ],
         reason: "The same load error, code and line, in the file map's words: its \
                  files are named by their keys (`cycle_a.beancount`), not their paths \
-                 on disk, and a missing one is `file not found in virtual filesystem`, \
-                 not the operating system's error.",
+                 on disk, and an absolute include is a key under the map's root \
+                 (`some/absolute/filename.beancount`), not the path on disk \
+                 (a missing relative include is compared exactly, reworded by \
+                 `reword_vfs_missing_file`).",
     },
     // A decision, found by the upstream-check case ledgers. A balance
     // assertion `check_closing` synthesizes has no place in the text: `check`
@@ -297,7 +371,6 @@ const OPTION_LIST: &str = "tests/fixtures/lima-tests/ParserOptions.OptionListVal
 const PATH_TRAVERSAL: &str = "crates/rustledger-loader/tests/fixtures/path_traversal.beancount";
 const CYCLE_A: &str = "crates/rustledger-loader/tests/fixtures/cycle_a.beancount";
 const CYCLE_B: &str = "crates/rustledger-loader/tests/fixtures/cycle_b.beancount";
-const MISSING_INCLUDE: &str = "crates/rustledger-loader/tests/fixtures/missing_include.beancount";
 const INCLUDE_ABSOLUTE: &str = "tests/fixtures/lima-tests/ParserInclude.IncludeAbsolute.beancount";
 const INCLUDE_CYCLE: &str = "tests/fixtures/lima-tests/ParserInclude.IncludeCycle.beancount";
 const INCLUDE_CYCLE_INCLUDED: &str =
@@ -317,8 +390,56 @@ const UC_CHECK_CLOSING: &str =
     "crates/rustledger/tests/fixtures/upstream-checks/cases/plugin-check-closing.beancount";
 const INCLUDE_DUPLICATE: &str =
     "tests/fixtures/lima-tests/ParserInclude.IncludeDuplicate.beancount";
-const INCLUDE_RELATIVE: &str =
-    "tests/fixtures/lima-tests/ParserInclude.IncludeRelativeFromString.beancount";
+
+// Files of the fetched compatibility corpus (`scripts/fetch-compat-test-files.sh`),
+// absent from a checkout that did not fetch it.
+//
+// Python plugins (`beancount_lazy_plugins.*`, `plugins.cupcakes`), which the
+// LSP skips.
+const LAZY_BALANCE_EXTENDED: &str = "tests/compatibility/files/beancount-lazy-plugins/tests_data_balance_extended_example.beancount";
+const LAZY_CURRENCIES_USED: &str =
+    "tests/compatibility/files/beancount-lazy-plugins/tests_data_currencies_used_example.beancount";
+const LAZY_TAG_FROM_EVENTS: &str = "tests/compatibility/files/beancount-lazy-plugins/tests_data_tag_from_continuous_events_example.beancount";
+const WILEYKESTNER_PLUGIN: &str =
+    "tests/compatibility/files/community-wileykestner/plugin-example.beancount";
+const BUDGET_FREEDOM: &str = "tests/compatibility/files/fava-budget-freedom/example.beancount";
+// parser-lima's copies of fixtures under `tests/fixtures/lima-tests/`, and
+// its examples: a plugin reference no native plugin answers to,
+const LIMA_GRAMMAR_PLUGIN: &str = "tests/compatibility/files/parser-lima/test-cases_LexerAndParserErrors.GrammarExceptionsPlugin.beancount";
+const LIMA_PLUGIN: &str =
+    "tests/compatibility/files/parser-lima/test-cases_ParserPlugin.Plugin.beancount";
+const LIMA_PLUGIN_CONFIG: &str =
+    "tests/compatibility/files/parser-lima/test-cases_ParserPlugin.PluginWithConfig.beancount";
+// `option "documents"` roots that do not exist,
+const LIMA_OPTION_LIST: &str =
+    "tests/compatibility/files/parser-lima/test-cases_ParserOptions.OptionListValue.beancount";
+const LIMA_DUPLICATE_OPTIONS: &str =
+    "tests/compatibility/files/parser-lima/examples_data_error-duplicate-options.beancount";
+const LIMA_ERROR_INCLUDES: &str =
+    "tests/compatibility/files/parser-lima/examples_data_error-includes.beancount";
+const LIMA_INCLUDES: &str =
+    "tests/compatibility/files/parser-lima/examples_data_includes.beancount";
+const LIMA_INCLUDES_INCLUDED: &str =
+    "tests/compatibility/files/parser-lima/examples_data_includes_included.beancount";
+const LIMA_OPTIONS: &str = "tests/compatibility/files/parser-lima/examples_data_options.beancount";
+// relative `document` paths to files that do not exist,
+const LIMA_FULL: &str = "tests/compatibility/files/parser-lima/examples_data_full.beancount";
+const FAVA_EXAMPLE: &str = "tests/compatibility/files/fava/tests_data_example.beancount";
+// and includes of an absolute path or of a file above the ledger's directory.
+const LIMA_INCLUDE_ABSOLUTE: &str =
+    "tests/compatibility/files/parser-lima/test-cases_ParserInclude.IncludeAbsolute.beancount";
+const LIMA_INCLUDE_NO_SUCH_FILE: &str =
+    "tests/compatibility/files/parser-lima/examples_data_error-include-no-such-file.beancount";
+const LIMA_INCLUDE_CYCLE_INCLUDED: &str =
+    "tests/compatibility/files/parser-lima/examples_data_error-include-cycle_included.beancount";
+const LIMA_INCLUDE_CYCLE_INCLUDED1: &str = "tests/compatibility/files/parser-lima/test-cases_ParserInclude.IncludeCycle_Included1.beancount";
+// Ledgers that include `../common/src/...` (missing from the flattened corpus).
+const BLOG_LALIT_NET: &str =
+    "tests/compatibility/files/beancount-blog-examples/chapter-6_lalit_journal-net.beancount";
+const BLOG_TOTAL_NET: &str =
+    "tests/compatibility/files/beancount-blog-examples/chapter-6_total_journal-net.beancount";
+const BLOG_WIFE_NET: &str =
+    "tests/compatibility/files/beancount-blog-examples/chapter-6_wife_journal-net.beancount";
 
 /// A legitimate difference in the booked directives: the surfaces book the
 /// corpus files' directives differently from `check`, for the reason given.
@@ -623,6 +744,52 @@ fn strip_date_suffix(message: &str) -> Option<&str> {
     is_date.then_some(base)
 }
 
+/// A file the file map does not hold, reported as `check` reports it.
+///
+/// A file-map surface words a missing file as `failed to read included file
+/// <key>: file not found in virtual filesystem: <key>`, `check` as `failed to
+/// read included file <path>: <the operating system's error>`: the same E0001
+/// at the same include line, in each one's vocabulary (the file map names a
+/// file by its key, and has no operating system to ask). When the file is
+/// missing from the disk as well, the message is rewritten to what reading it
+/// from the disk says, at the path `check` names, so the finding, the include
+/// line and the file it names are all still compared exactly. A file that IS
+/// on the disk keeps the file map's words: the file map misses a file `check`
+/// reads, a real difference (an include above the ledger's directory is one
+/// of [`ALLOWED`]).
+fn reword_vfs_missing_file(d: &mut Diag, dir: &Path) {
+    if d.2 != "E0001" {
+        return;
+    }
+    for head in ["failed to read included file ", "failed to read file "] {
+        let Some(rest) = d.3.strip_prefix(head) else {
+            continue;
+        };
+        let Some((key, tail)) = rest.split_once(": file not found in virtual filesystem: ") else {
+            continue;
+        };
+        if key != tail {
+            continue;
+        }
+        // The path as the loader names it: joined to the ledger's directory,
+        // `.` and `..` folded textually (`normalize_lexical`).
+        let mut path = PathBuf::new();
+        for c in dir.join(key).components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    path.pop();
+                }
+                c => path.push(c),
+            }
+        }
+        if let Err(e) = std::fs::read(&path) {
+            d.3 = format!("{head}{}: {e}", path.display());
+        }
+        return;
+    }
+}
+
 /// Every file under `dir`, keyed relative to it, for the file-map surfaces.
 fn file_map(dir: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
@@ -845,6 +1012,21 @@ fn every_surface_reports_what_check_reports() {
         files.len()
     );
 
+    // `SURFACE_PARITY_REQUIRE_CORPUS=1` (the CI step that fetches it): the
+    // fetched compatibility corpus must be there, so a failed fetch cannot
+    // pass on the in-tree files alone (a few dozen of them live under the
+    // same directory).
+    if std::env::var_os("SURFACE_PARITY_REQUIRE_CORPUS").is_some() {
+        let compat = root.join("tests/compatibility/files");
+        let fetched = files.iter().filter(|f| f.starts_with(&compat)).count();
+        assert!(
+            fetched >= 500,
+            "SURFACE_PARITY_REQUIRE_CORPUS is set, but {} holds only {fetched} \
+             ledgers: run scripts/fetch-compat-test-files.sh",
+            compat.display()
+        );
+    }
+
     let mut failures: Vec<String> = Vec::new();
     let mut used: BTreeSet<(usize, &str, usize, &str)> = BTreeSet::new();
     let mut used_booking: BTreeSet<(usize, &str, String)> = BTreeSet::new();
@@ -866,6 +1048,12 @@ fn every_surface_reports_what_check_reports() {
         ));
     }
 
+    // `SURFACE_PARITY_FILTER=<substring>[,<substring>...]` runs only the
+    // ledgers whose name contains one of them, to iterate on a subset of the
+    // corpus (the whole of it takes most of an hour unoptimized).
+    let filter = std::env::var("SURFACE_PARITY_FILTER").ok();
+    let mut ran: BTreeSet<String> = BTreeSet::new();
+
     for (path, case_name) in &inputs {
         let Ok(source) = std::fs::read_to_string(path) else {
             continue; // not UTF-8: no surface takes it as text
@@ -883,6 +1071,13 @@ fn every_surface_reports_what_check_reports() {
                 .display()
                 .to_string()
         });
+        if filter
+            .as_deref()
+            .is_some_and(|f| !f.split(',').any(|f| name.contains(f)))
+        {
+            continue;
+        }
+        ran.insert(name.clone());
         let path_str = path.to_str().expect("utf-8 path");
         let has_include = source
             .lines()
@@ -1002,6 +1197,11 @@ fn every_surface_reports_what_check_reports() {
         for Compared { surface, got } in diagnostics {
             let mut want = reference.clone();
             let mut got = got;
+            if VFS.contains(&surface) {
+                for d in &mut got {
+                    reword_vfs_missing_file(d, &dir);
+                }
+            }
             for (i, allowed) in ALLOWED.iter().enumerate() {
                 if !allowed.surfaces.iter().any(|g| g.contains(&surface)) {
                     continue;
@@ -1096,13 +1296,17 @@ fn every_surface_reports_what_check_reports() {
     }
 
     // Every allowed difference must still be one, on every surface it names
-    // that ran on its file: a fixed divergence fails here until its entry
+    // that ran on its file (a file of the fetched corpus is absent from a
+    // checkout that did not fetch it, and a filtered run skips files): a fixed divergence fails here until its entry
     // goes.
     for (i, allowed) in ALLOWED.iter().enumerate() {
         for surface in allowed.surfaces.iter().flat_map(|g| g.iter()) {
             for (side, items) in [("check", allowed.check), ("surface", allowed.surface)] {
                 for (j, &(file, code, line)) in items.iter().enumerate() {
-                    if surface_ran(surface, file) && !used.contains(&(i, side, j, *surface)) {
+                    if ran.contains(file)
+                        && surface_ran(surface, file)
+                        && !used.contains(&(i, side, j, *surface))
+                    {
                         failures.push(format!(
                             "ALLOWED[{i}] no longer applies: {surface} on {file} agrees with \
                              `check` on {code} at line {line} ({side} side); remove it \
@@ -1117,7 +1321,8 @@ fn every_surface_reports_what_check_reports() {
     for (i, allowed) in ALLOWED_BOOKING.iter().enumerate() {
         for surface in allowed.surfaces {
             for file in allowed.files {
-                if surface_ran(surface, file)
+                if ran.contains(*file)
+                    && surface_ran(surface, file)
                     && !used_booking.contains(&(i, *surface, (*file).to_string()))
                 {
                     failures.push(format!(

@@ -1868,7 +1868,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45, not 30: the surface-parity step builds the CLI, WASM, FFI and LSP
+    # crates optimized as well.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1977,6 +1979,19 @@ jobs:
         # `parallel`: the parallel streamed parse is compared too, on real
         # rayon pools (without the feature its regions run one by one).
         run: cargo test --release -p rustledger-parser --features parallel --test streamed_parse_parity test_streamed_parse_equals_whole_on_files -- --nocapture
+      # Every diagnostic surface (WASM, the FFI component, the LSP) against
+      # `rledger check` on the whole corpus, the fetched compatibility files
+      # included (#3604). Without them the test runs in ci.yml on the in-tree
+      # ledgers only, and a divergence only the fetched ledgers show would pass
+      # there. Optimized: unoptimized it takes most of an hour on the fetched
+      # corpus, optimized seconds. `SURFACE_PARITY_REQUIRE_CORPUS` fails it if
+      # the corpus is not there.
+      - name: Every surface reports what `rledger check` reports
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          SURFACE_PARITY_REQUIRE_CORPUS: '1'
+        run: cargo test --release -p rustledger-surface-parity-tests --test surface_parity
       - name: Report to the job summary
         if: always()
         run: |

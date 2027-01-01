@@ -46,6 +46,14 @@ pub struct LoadResult {
     /// posting that booking fills in is reported as `rledger check` reports
     /// it (#3001). Empty when the source did not load.
     pub pre_booking_directives: Vec<Spanned<Directive>>,
+    /// The stream the validating loader's Late phase runs on: booked, regular
+    /// plugins applied, the refused transactions set aside, `@@` totals as
+    /// written ([`rustledger_loader::Ledger::late_directives`]). A semantic
+    /// validation of this load runs Late over it: over `spanned_directives`,
+    /// whose `@@` totals are normalized to per-unit prices, the exact balance
+    /// check reported the quotient's rounding as an imbalance `rledger check`
+    /// does not report (#3604). Empty when the source did not load.
+    pub late_directives: Vec<Spanned<Directive>>,
     /// The files `spanned_directives` index into: the source, named
     /// `<string>` as beancount's `load_string` names it, so a query's
     /// `filename` / `lineno` / `location` columns resolve (#2825).
@@ -165,6 +173,7 @@ pub fn load_source_in(source: &str, dir: Option<&std::path::Path>) -> LoadResult
     let load_opts = rustledger_loader::LoadOptions {
         validate: false,
         retain_pre_booking_directives: true,
+        retain_late_directives: true,
         ..Default::default()
     };
     // The parse errors are taken out before `process`, to be reported one by
@@ -205,6 +214,7 @@ pub fn load_source_in(source: &str, dir: Option<&std::path::Path>) -> LoadResult
                 spanned_directives: Vec::new(),
                 booking_refused: Vec::new(),
                 pre_booking_directives: Vec::new(),
+                late_directives: Vec::new(),
                 source_map: rustledger_loader::SourceMap::new(),
                 directive_lines: Vec::new(),
                 line_lookup: lookup,
@@ -335,6 +345,7 @@ pub fn load_source_in(source: &str, dir: Option<&std::path::Path>) -> LoadResult
         directives,
         booking_refused: ledger.booking_refused,
         pre_booking_directives: ledger.pre_booking_directives,
+        late_directives: ledger.late_directives,
         spanned_directives: ledger.directives,
         source_map: ledger.source_map,
         directive_lines,

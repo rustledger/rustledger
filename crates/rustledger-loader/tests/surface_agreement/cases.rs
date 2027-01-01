@@ -44,6 +44,12 @@
 //   complete in beancount too, so its residual is reported, and so it is
 //   when the BOMs start an account (`<BOM>Assets:A`), where beancount's
 //   grammar reduces the transaction before it fails at that account.
+// - bean-check balances a `@@` total against its amount as written: `42.30
+//   USD @@ 5641 MR` against `-5641 MR` balances, and against `-5640 MR` is
+//   off by `1 MR`. `check` validates the total before the loader turns it
+//   into a per-unit price; WASM's and the FFI's source surfaces validated the
+//   finalized stream, so the exact balance check weighed the rounded per-unit
+//   quotient and reported a `-3.40E-25 MR` residual on the first (#3604).
 // - So it is for a line led by any other token beancount's lexer rejects
 //   (`$x`, `x`, `2024-13-45`, `1,50`, `T@`), right after the transaction's
 //   block: beancount discards the transaction and reports only the token,
@@ -537,6 +543,26 @@ $x
                 message: "Transaction has 2 postings with missing amounts; at most one is allowed",
             },
         ],
+        closes_nonempty: false,
+        refused: &[],
+    },
+    SurfaceCase {
+        name: "a total price whose per-unit quotient does not terminate",
+        source: "2018-01-01 open Assets:Test
+
+2018-03-20 * \"balances as written\"
+  Assets:Test   42.30 USD @@ 5641 MR
+  Assets:Test   -5641 MR
+
+2018-03-21 * \"off by one MR\"
+  Assets:Test   42.30 USD @@ 5641 MR
+  Assets:Test   -5640 MR
+",
+        findings: &[Finding {
+            code: "E3001",
+            line: 7,
+            message: "Transaction does not balance",
+        }],
         closes_nonempty: false,
         refused: &[],
     },

@@ -432,6 +432,10 @@ impl Executor<'_> {
             check(&mut std::iter::once(where_clause))?;
             Self::refuse_aggregate_in(where_clause, "WHERE")?;
         }
+        // A set or list GROUP BY item (`tags`, `links`, `other_accounts`,
+        // `open.currencies`) is grouped by its value: an extension, where
+        // bean-query refuses it, `GROUP-BY a non-hashable type is not
+        // supported` (compatibility.md Q-44).
         for item in query.group_by.iter().flatten() {
             check(&mut std::iter::once(item))?;
             Self::refuse_aggregate_group(query, item)?;

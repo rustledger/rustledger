@@ -151,6 +151,8 @@ fn write_csv<W: Write>(
         if row.len() == 1 && line.is_empty() {
             line.push_str("\"\"");
         }
+        // `\n`, where Python's `csv` ends bean-query's lines with `\r\n`
+        // (compatibility.md Q-45); the header's too.
         line.push('\n');
         writer.write_all(line.as_bytes())?;
     }

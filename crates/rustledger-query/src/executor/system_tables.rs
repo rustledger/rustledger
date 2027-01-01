@@ -763,43 +763,55 @@ impl Executor<'_> {
     /// An account opened or closed twice keeps its EARLIEST directive of
     /// each kind, the first of them on a tie, as beancount's
     /// `get_account_open_close` does.
+    ///
+    /// The rows are in ledger order, as bean-query's are: each account where
+    /// its first `open` or `close` comes in the sorted directives. They used
+    /// to be sorted by account name.
     pub(super) fn build_accounts_table(&self) -> Table {
         // A directive with its source location, while the earliest is chosen.
         type Located<'d, T> = Option<(&'d T, Option<&'d SourceLocation>)>;
         let columns = column_names(ACCOUNTS_COLUMNS);
         let mut table = Table::new(columns).with_wildcard(&["account", "open", "close"]);
 
-        let mut accounts: FxHashMap<
+        // Each account's row, in the order of the account's first `open` or
+        // `close` in the directive stream: bean-query's table is the dict
+        // `get_account_open_close` builds, which keeps insertion order, so
+        // its rows follow the ledger's sorted entries. The
+        // directives come here in that order, as `#entries` reads them.
+        let mut accounts: Vec<(
             &str,
             (
                 Located<'_, rustledger_core::Open>,
                 Located<'_, rustledger_core::Close>,
             ),
-        > = FxHashMap::default();
+        )> = Vec::new();
+        let mut row_of: FxHashMap<&str, usize> = FxHashMap::default();
 
         for (idx, directive) in self.resolved_directives().enumerate() {
+            let account = match directive {
+                Directive::Open(open) => open.account.as_ref(),
+                Directive::Close(close) => close.account.as_ref(),
+                _ => continue,
+            };
+            let i = *row_of.entry(account).or_insert_with(|| {
+                accounts.push((account, (None, None)));
+                accounts.len() - 1
+            });
+            let entry = &mut accounts[i].1;
             match directive {
-                Directive::Open(open) => {
-                    let entry = accounts.entry(open.account.as_ref()).or_default();
-                    if entry.0.is_none_or(|(kept, _)| open.date < kept.date) {
-                        entry.0 = Some((open, self.get_source_location(idx)));
-                    }
+                Directive::Open(open) if entry.0.is_none_or(|(kept, _)| open.date < kept.date) => {
+                    entry.0 = Some((open, self.get_source_location(idx)));
                 }
-                Directive::Close(close) => {
-                    let entry = accounts.entry(close.account.as_ref()).or_default();
-                    if entry.1.is_none_or(|(kept, _)| close.date < kept.date) {
-                        entry.1 = Some((close, self.get_source_location(idx)));
-                    }
+                Directive::Close(close)
+                    if entry.1.is_none_or(|(kept, _)| close.date < kept.date) =>
+                {
+                    entry.1 = Some((close, self.get_source_location(idx)));
                 }
                 _ => {}
             }
         }
 
-        // Sort accounts by name for consistent output
-        let mut account_list: Vec<_> = accounts.into_iter().collect();
-        account_list.sort_by_key(|(a, _)| *a);
-
-        for (account, (open, close)) in account_list {
+        for (account, (open, close)) in accounts {
             let currencies = open.map_or_else(Vec::new, |(o, _)| {
                 o.currencies.iter().map(ToString::to_string).collect()
             });

@@ -790,9 +790,9 @@ struct LoadedReport {
     balance_view: Option<Vec<rustledger_core::Directive>>,
     /// Every account's inventory as booking left it (`Ledger::booked_balances`),
     /// when it is what replaying `balance_input` would give: present only for a
-    /// whole-ledger `balances`, `balsheet` or `income` on a ledger with no pads
-    /// (the pad-expanded view adds transactions booking never applied) whose
-    /// stream no regular plugin changed. `None` means "replay".
+    /// whole-ledger `balances`, `balsheet`, `income` or `holdings` on a ledger
+    /// with no pads (the pad-expanded view adds transactions booking never
+    /// applied) whose stream no regular plugin changed. `None` means "replay".
     booked_balances: Option<rustledger_booking::Balances>,
     /// Per-currency display precision inferred by the loader (plus
     /// `display_precision` overrides and `render_commas`). Balance-style
@@ -850,7 +850,10 @@ fn load(
         // (`FastPath::BalancesReuse`): off, every report replays.
         retain_balances: matches!(
             report,
-            Report::Balances { window, .. } | Report::Balsheet { window } | Report::Income { window }
+            Report::Balances { window, .. }
+                | Report::Balsheet { window }
+                | Report::Income { window }
+                | Report::Holdings { window, .. }
                 if !window.is_set()
         ) && rustledger_core::fast_paths::on(
             rustledger_core::fast_paths::FastPath::BalancesReuse,
@@ -1378,8 +1381,9 @@ pub(super) fn account_balances(
     )?)
 }
 
-/// The balances `balances`, `balsheet` and `income` show: [`account_balances`]
-/// of what the report covers, read from booking when booking already holds it.
+/// The balances `balances`, `balsheet`, `income` and `holdings` show:
+/// [`account_balances`] of what the report covers, read from booking when
+/// booking already holds it.
 ///
 /// - A window (`clamped`): the clamped stream is the window's own, booking
 ///   never saw it, so it is replayed.
@@ -1612,12 +1616,14 @@ mod tests {
         assert!(out.borrow().buffer().is_empty());
     }
 
-    /// The whole-ledger `balances`, `balsheet` and `income` read booking's
-    /// own inventories (#3226), and a windowed one or any other report does
-    /// not. Dropping the opt-in changes no output, since `report_balances_of`
-    /// falls back to the replay, so only this sees it: it would also turn off
-    /// the debug build's drift guard between the two, which runs only when
-    /// the booked inventories are there.
+    /// The whole-ledger `balances`, `balsheet`, `income` and `holdings` read
+    /// booking's own inventories (#3226), and a windowed one or any other
+    /// report does not. `holdings` reads the same `report_balances_of` since
+    /// #3466 but was left out of the opt-in, so it booked every transaction a
+    /// second time. Dropping the opt-in changes no output, since
+    /// `report_balances_of` falls back to the replay, so only this sees it: it
+    /// would also turn off the debug build's drift guard between the two,
+    /// which runs only when the booked inventories are there.
     #[test]
     fn test_load_keeps_booked_balances_only_for_whole_ledger_balance_reports() {
         use super::{DateWindow, Report, load};
@@ -1663,8 +1669,33 @@ mod tests {
                 },
                 true,
             ),
-            (Report::Income { window: whole }, true),
-            (Report::Income { window: windowed }, false),
+            (
+                Report::Income {
+                    window: whole.clone(),
+                },
+                true,
+            ),
+            (
+                Report::Holdings {
+                    account: None,
+                    window: whole,
+                },
+                true,
+            ),
+            (
+                Report::Income {
+                    window: windowed.clone(),
+                },
+                false,
+            ),
+            (
+                Report::Holdings {
+                    account: None,
+                    window: windowed,
+                },
+                false,
+            ),
+            (Report::Accounts, false),
         ] {
             assert_eq!(booked(&report), kept, "{report:?}");
         }

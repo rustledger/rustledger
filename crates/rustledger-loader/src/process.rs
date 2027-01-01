@@ -100,6 +100,20 @@ pub struct LoadOptions {
     /// posting that booking then fills (an `E3002` on a transaction that
     /// still books) is lost (#3001). Costs one clone of the stream.
     pub retain_pre_booking_directives: bool,
+    /// Keep a copy of the directive stream Late validation runs on (booked,
+    /// regular plugins applied, the transactions booking refused set aside,
+    /// `@@` totals not yet normalized to per-unit prices) in
+    /// [`Ledger::late_directives`] (default: false).
+    ///
+    /// For the same surfaces as [`Self::retain_pre_booking_directives`]:
+    /// their Late phase must see the stream the validating loader's does.
+    /// [`Ledger::directives`] is finalized, its `@@` totals turned into
+    /// per-unit prices, so the exact balance check (#1240) over it weighs a
+    /// rounded quotient where `check` weighs the total as written, and
+    /// reports a residual such as `-3.40E-25 MR` on `42.30 USD @@ 5641 MR`
+    /// that `rledger check` and bean-check do not (#3604). Costs one clone
+    /// of the stream.
+    pub retain_late_directives: bool,
     /// Keep every account's inventory after booking in
     /// [`Ledger::booked_balances`] (default: false).
     ///
@@ -127,6 +141,7 @@ impl Default for LoadOptions {
             native_plugins_only: false,
             retain_source_text: true,
             retain_pre_booking_directives: false,
+            retain_late_directives: false,
             retain_balances: false,
         }
     }
@@ -152,6 +167,7 @@ impl LoadOptions {
             native_plugins_only: false,
             retain_source_text: true,
             retain_pre_booking_directives: false,
+            retain_late_directives: false,
             retain_balances: false,
         }
     }
@@ -338,6 +354,17 @@ pub struct Ledger {
     /// gives them; Early over the booked stream sees elided amounts already
     /// filled in and misses the `E3002` `rledger check` reports (#3001).
     pub pre_booking_directives: Vec<Spanned<Directive>>,
+    /// The directive stream Late validation runs on: booked, regular plugins
+    /// applied, the transactions booking refused ([`Self::booking_refused`])
+    /// set aside, and `@@` totals still as written. Empty unless
+    /// [`LoadOptions::retain_late_directives`] is set.
+    ///
+    /// A surface that validates the load itself runs the Late phase over
+    /// this, as the validating loader does; [`Self::directives`] has its
+    /// `@@` totals normalized to per-unit prices, whose rounded quotient the
+    /// exact balance check weighs as an imbalance `check` does not report
+    /// (#3604).
+    pub late_directives: Vec<Spanned<Directive>>,
     /// Every account's inventory after booking, as
     /// [`rustledger_booking::account_balances`] returns it for
     /// [`Self::directives`]: taken from the engine that booked them rather
@@ -1109,6 +1136,13 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     let (late_validated, balance_discrepancies) =
         regular_applied.late_validate(booking_record, &raw.source_map, &mut errors);
 
+    // The stream Late validated, before `finalize` normalizes its `@@`
+    // totals, for a caller that validates the load itself (#3604).
+    let late_directives = if options.retain_late_directives {
+        late_validated.as_slice().to_vec()
+    } else {
+        Vec::new()
+    };
     let (finalized, booking_refused) = late_validated.finalize(failed);
     order_findings_as_beancount(
         &mut errors[findings_start..],
@@ -1136,6 +1170,7 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
         balance_discrepancies,
         booking_refused,
         pre_booking_directives,
+        late_directives,
         booked_balances,
     })
 }

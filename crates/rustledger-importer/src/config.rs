@@ -652,30 +652,49 @@ impl AmountFormat {
         // them and import a debit with the wrong (positive) sign.
         // Case-insensitive; the marker is the sign, so the remainder must
         // carry none of its own: `-3 CR` is two signs that disagree, and
-        // refused rather than guessed (#3459).
-        let upper = trimmed.to_ascii_uppercase();
-        for (suffix, negative) in [("DR", true), ("CR", false)] {
-            // Only treat DR/CR as the accounting marker when it stands alone —
-            // i.e. the char before it is a digit or whitespace. This avoids
-            // misreading a currency code that happens to end in those letters
-            // (e.g. "100 XDR", "100 SCR") as a debit/credit and flipping its sign.
-            if let Some(stripped) = upper.strip_suffix(suffix)
-                && stripped
-                    .chars()
-                    .last()
-                    .is_some_and(|c| c.is_ascii_digit() || c.is_whitespace())
-            {
-                let body = &trimmed[..trimmed.len() - suffix.len()];
-                if body
-                    .chars()
-                    .any(|c| matches!(c, '-' | '+' | '\u{2212}' | '(' | ')'))
-                {
-                    anyhow::bail!("a sign as well as a {suffix} marker");
-                }
-                let magnitude = self.parse(body)?;
-                return Ok(if negative { -magnitude } else { magnitude });
+        // refused rather than guessed (#3459). At most one marker is
+        // stripped, without recursing: `5 DR DR` is refused, not read as
+        // a double negative, and a cell of thousands of markers is one
+        // linear scan rather than a stack overflow.
+        if let Some((body, suffix, negative)) = Self::strip_dr_cr(trimmed) {
+            if Self::strip_dr_cr(body.trim_end()).is_some() {
+                anyhow::bail!("more than one DR/CR marker");
             }
+            if body
+                .chars()
+                .any(|c| matches!(c, '-' | '+' | '\u{2212}' | '(' | ')'))
+            {
+                anyhow::bail!("a sign as well as a {suffix} marker");
+            }
+            let magnitude = self.parse_number(body)?;
+            return Ok(if negative { -magnitude } else { magnitude });
         }
+        self.parse_number(amount)
+    }
+
+    /// A trailing `DR`/`CR` marker (any case) split off `cell`: the rest,
+    /// the marker, and whether it makes the amount negative. Only a marker
+    /// that stands alone counts, i.e. the char before it is a digit or
+    /// whitespace, so a currency code that happens to end in those letters
+    /// (`100 XDR`, `100 SCR`) is not read as a debit/credit and sign-flipped.
+    fn strip_dr_cr(cell: &str) -> Option<(&str, &'static str, bool)> {
+        [("DR", true), ("CR", false)]
+            .into_iter()
+            .find_map(|(suffix, negative)| {
+                let split = cell.len().checked_sub(suffix.len())?;
+                let (body, marker) = (cell.get(..split)?, cell.get(split..)?);
+                (marker.eq_ignore_ascii_case(suffix)
+                    && body
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_digit() || c.is_whitespace()))
+                .then_some((body, suffix, negative))
+            })
+    }
+
+    /// [`Self::parse`] for a cell without a `DR`/`CR` marker.
+    fn parse_number(&self, amount: &str) -> Result<Decimal> {
+        let trimmed = amount.trim();
 
         let number_format = match self {
             Self::Symbols(number_symbols) => {
@@ -1505,6 +1524,38 @@ mod tests {
         // Bare markers (no number) fail.
         assert!(f.parse("DR").is_err());
         assert!(f.parse("CR").is_err());
+    }
+
+    #[test]
+    fn parse_default_one_dr_cr_marker_at_most() {
+        let f = AmountFormat::default();
+        assert_eq!(f.parse("5 DR").unwrap(), Decimal::from(-5));
+        assert_eq!(f.parse("5 CR").unwrap(), Decimal::from(5));
+        assert_eq!(f.parse("5 dr").unwrap(), Decimal::from(-5));
+        assert_eq!(f.parse("5 Cr").unwrap(), Decimal::from(5));
+        // A second marker is refused, not read as a double negative.
+        for cell in [
+            "5 DR DR", "5 CR DR", "5 DR CR", "5 cr cr", "5 DR  DR", "5DR DR",
+        ] {
+            let e = f.parse(cell).unwrap_err().to_string();
+            assert_eq!(e, "more than one DR/CR marker", "{cell}");
+        }
+        // `DR` glued to a letter is no marker, so the cell is not a number.
+        assert!(f.parse("5DRDR").is_err());
+        // Thousands of markers: an error, at once, not a stack overflow.
+        let cell = format!("5{}", " DR".repeat(20_000));
+        let start = std::time::Instant::now();
+        assert!(f.parse(&cell).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // The pattern path shares the marker handling.
+        let p =
+            AmountFormat::Format(NumberFormat::news("#,##0.00", PATTERN_DEFAULT_SYMBOLS).unwrap());
+        assert_eq!(
+            p.parse("1,234.50 DR").unwrap(),
+            Decimal::from_str("-1234.50").unwrap()
+        );
+        assert!(p.parse("1,234.50 DR DR").is_err());
+        assert!(p.parse(&cell).is_err());
     }
 
     #[test]

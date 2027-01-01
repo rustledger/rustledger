@@ -1079,7 +1079,27 @@ const fn comparison_name(op: BinaryOperator) -> Option<&'static str> {
 /// refusal ([`refuse_comparison`]) lets such an operand meet any type it
 /// can be cast to, and [`Executor::binary_op_on_operands`] casts it, so the
 /// two cannot disagree about which operands those are.
+///
+/// The evaluator asks this of both operands of every comparison and
+/// arithmetic operation on every row, so the answer for the operands most
+/// are made of (a column, a literal, another operation) is inlined into it,
+/// and a call's is read off a filter of the function names
+/// (`may_be_untyped` in `signatures.rs`) before any signature is. Always
+/// inlined: out of line, its call cost more than the answer (it recurses
+/// through [`is_untyped_call`], which `#[inline]` alone did not cross).
+#[allow(clippy::inline_always)]
+#[inline(always)]
 pub(super) fn is_untyped(expr: &Expr) -> bool {
+    match expr {
+        // Nearly every call, answered without reading a signature.
+        Expr::Function(call) if !super::signatures::may_be_untyped(&call.name) => false,
+        Expr::Paren(_) | Expr::Subscript { .. } | Expr::Function(_) => is_untyped_call(expr),
+        _ => false,
+    }
+}
+
+/// [`is_untyped`] of a parenthesized expression, a subscript or a call.
+fn is_untyped_call(expr: &Expr) -> bool {
     use super::signatures::{returns_first_argument, returns_object};
     match expr {
         Expr::Paren(inner) => is_untyped(inner),

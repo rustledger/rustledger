@@ -440,13 +440,85 @@ impl Executor<'_> {
             check(&mut std::iter::once(item))?;
             Self::refuse_aggregate_group(query, item)?;
         }
+        // HAVING is typed as it is evaluated: a column its SELECT list
+        // aliases is that target's value, even where the row source has a
+        // column of the same name (`count(*) AS balance ... HAVING balance >
+        // 1`). ORDER BY and PIVOT BY need no such step: a bare name there is
+        // looked up among the result's columns, which a type check never
+        // refuses, and any other expression is evaluated against the row
+        // source, as typed here.
+        let having = query
+            .having
+            .as_ref()
+            .map(|having| Self::having_as_evaluated(having, &query.targets));
         check(
-            &mut query
-                .having
+            &mut having
                 .iter()
                 .chain(query.order_by.iter().flatten().map(|o| &o.expr))
                 .chain(query.pivot_by.iter().flatten()),
         )
+    }
+
+    /// `having` with each column it reads as an alias replaced by the
+    /// aliased target's expression, so that its types are the ones the
+    /// evaluator meets.
+    ///
+    /// The evaluator of a HAVING clause (`evaluate_having_expr`,
+    /// `evaluate_having_table_expr`) looks a bare column up among the
+    /// targets' aliases before anything else (the last target holding the
+    /// alias, any case), and a function call is re-evaluated on the group,
+    /// where its arguments read the row source. So an alias is replaced
+    /// outside function calls only: `root(account, 1) AS account ... HAVING
+    /// length(account) = 8` still types the table's `account`. Aliases in
+    /// HAVING are an extension (compatibility.md Q-30): bean-query reads
+    /// the row source's column there, so it refuses `count(*) AS balance
+    /// ... HAVING balance > 1` as `greater(inventory, int)`, where rledger
+    /// has always compared the count.
+    fn having_as_evaluated(having: &Expr, targets: &[crate::ast::Target]) -> Expr {
+        let alias = |name: &str| {
+            let upper = name.to_uppercase();
+            targets
+                .iter()
+                .rev()
+                .find(|t| t.alias.as_ref().is_some_and(|a| a.to_uppercase() == upper))
+                .map(|t| t.expr.clone())
+        };
+        let recurse = |expr: &Expr| Box::new(Self::having_as_evaluated(expr, targets));
+        match having {
+            Expr::Column(name) => alias(name).unwrap_or_else(|| having.clone()),
+            Expr::Attribute { operand, name } => Expr::Attribute {
+                operand: recurse(operand),
+                name: name.clone(),
+            },
+            Expr::Subscript { operand, key } => Expr::Subscript {
+                operand: recurse(operand),
+                key: key.clone(),
+            },
+            Expr::BinaryOp(op) => Expr::BinaryOp(Box::new(crate::ast::BinaryOp {
+                left: Self::having_as_evaluated(&op.left, targets),
+                op: op.op,
+                right: Self::having_as_evaluated(&op.right, targets),
+            })),
+            Expr::UnaryOp(op) => Expr::UnaryOp(Box::new(crate::ast::UnaryOp {
+                op: op.op,
+                operand: Self::having_as_evaluated(&op.operand, targets),
+            })),
+            Expr::Paren(inner) => Expr::Paren(recurse(inner)),
+            Expr::Between { value, low, high } => Expr::Between {
+                value: recurse(value),
+                low: recurse(low),
+                high: recurse(high),
+            },
+            Expr::Set(elements) => Expr::Set(
+                elements
+                    .iter()
+                    .map(|e| Self::having_as_evaluated(e, targets))
+                    .collect(),
+            ),
+            Expr::Wildcard | Expr::Literal(_) | Expr::Function(_) | Expr::Window(_) => {
+                having.clone()
+            }
+        }
     }
 
     /// The compile-time checks of a `JOURNAL`, `BALANCES` or `PRINT`

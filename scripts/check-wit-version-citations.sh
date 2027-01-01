@@ -10,8 +10,9 @@
 #     use, so a minor bump does not touch it.
 # Anything else (an old exact version, an old major, `@3.13`) fails.
 #
-# CHANGELOG files and the changelog.d/ fragments waiting to join them are
-# history and are not checked; world.wit is the source.
+# CHANGELOG files, the changelog.d/ fragments waiting to join them and the
+# per-release notes rendered from them (.github/release-notes/) are history
+# and are not checked; world.wit is the source.
 #
 # Usage: check-wit-version-citations.sh
 set -euo pipefail
@@ -28,7 +29,7 @@ major="${current%%.*}"
 # `git grep` reads tracked files only, so build output and caches never match.
 # A citation is the package name followed by `@` and a version-like token.
 hits="$(git grep -nIoE 'rustledger:ledger@[0-9][0-9A-Za-z.]*' -- \
-    ':!*CHANGELOG*.md' ':!changelog.d/' ":!${WIT}" || true)"
+    ':!*CHANGELOG*.md' ':!changelog.d/' ':!.github/release-notes/' ":!${WIT}" || true)"
 
 bad=""
 while IFS= read -r hit; do

@@ -138,16 +138,15 @@ impl CsvImporter {
         // Build column name to index map from headers
         let headers = Self::read_header(&mut reader, csv_config)?.unwrap_or_default();
         Self::check_duplicate_column_names(&headers, csv_config)?;
+        Self::check_columns_present(csv_config, &headers)?;
+        if let Some(id_col) = &csv_config.transaction_id_column {
+            Self::check_transaction_id_column(id_col, csv_config, &headers)?;
+        }
         let header_map: HashMap<String, usize> = headers
             .into_iter()
             .enumerate()
             .map(|(i, h)| (h, i))
             .collect();
-
-        Self::check_columns_present(csv_config, &header_map)?;
-        if let Some(id_col) = &csv_config.transaction_id_column {
-            Self::check_transaction_id_column(id_col, csv_config, &header_map)?;
-        }
 
         let mut result = ImportResult::empty().with_coverage(RowCoverage::Complete);
         // The data-row ordinal: the header is not counted, the `skip_rows`
@@ -758,16 +757,13 @@ impl CsvImporter {
     /// no currency). The optional text columns (narration, payee, secondary
     /// date) still read as blank when missing. A headerless file has no names
     /// to check; its out-of-range indices stay per-row.
-    fn check_columns_present(
-        csv_config: &CsvConfig,
-        header_map: &HashMap<String, usize>,
-    ) -> Result<()> {
+    fn check_columns_present(csv_config: &CsvConfig, headers: &[String]) -> Result<()> {
         if !csv_config.has_header {
             return Ok(());
         }
-        let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
-        columns.sort_by_key(|(_, i)| **i);
-        let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        // The header as written, blank and repeated names included: an index
+        // is checked against the header's width, not its distinct names.
+        let names: Vec<&str> = headers.iter().map(String::as_str).collect();
         let required = [
             ("date_column", Some(&csv_config.date_column)),
             ("amount_column", Self::amount_column_in_use(csv_config)),
@@ -798,24 +794,26 @@ impl CsvImporter {
     fn check_transaction_id_column(
         id_col: &ColumnSpec,
         csv_config: &CsvConfig,
-        header_map: &HashMap<String, usize>,
+        headers: &[String],
     ) -> Result<()> {
         if !csv_config.has_header {
             return Ok(());
         }
-        let mut columns: Vec<(&String, &usize)> = header_map.iter().collect();
-        columns.sort_by_key(|(_, i)| **i);
-        let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+        // The header as written (see `check_columns_present`): `names[i]` is
+        // the header of column `i` even when names repeat or are blank.
+        let names: Vec<&str> = headers.iter().map(String::as_str).collect();
         if let Some(error) = Self::missing_column("transaction_id_column", id_col, &names) {
             return Err(error);
         }
-        let index = match id_col {
-            ColumnSpec::Name(name) => header_map[name],
-            ColumnSpec::Index(i) => *i,
-        };
+        // A name resolves as `get_column` does: through the name->index map,
+        // whose last occurrence wins. A name used by a setting that repeats
+        // in the header was refused by `check_duplicate_column_names`.
         let resolve = |spec: &ColumnSpec| match spec {
-            ColumnSpec::Name(n) => header_map.get(n).copied(),
+            ColumnSpec::Name(n) => names.iter().rposition(|h| h == n),
             ColumnSpec::Index(i) => Some(*i),
+        };
+        let Some(index) = resolve(id_col) else {
+            return Ok(());
         };
         let others = [
             ("date_column", Some(&csv_config.date_column)),
@@ -1529,6 +1527,91 @@ mod tests {
         assert!(
             err.contains("transaction_id_column \"Id\" is not a column of this file (its columns: Date, Description, Amount)"),
             "{err}"
+        );
+    }
+
+    /// An index is checked against the header's width, blank and repeated
+    /// names included, not against its distinct names (regression from
+    /// #3477: `Date,,,Amount` had "3 columns" and refused index 3).
+    #[test]
+    fn test_extract_index_checked_against_header_width() {
+        let extract = |csv: &str, amount: usize| {
+            let config = ImporterConfig::csv()
+                .account("Assets:Bank")
+                .currency("USD")
+                .date_column("Date")
+                .amount_column_index(amount)
+                .date_format("%Y-%m-%d")
+                .build()
+                .unwrap();
+            CsvImporter.extract_string(csv, &config)
+        };
+        let amount_of = |result: ImportResult| {
+            let Directive::Transaction(txn) = &result.directives[0] else {
+                panic!("expected a transaction");
+            };
+            txn.postings[0].amount().unwrap().number
+        };
+        let minus_five = Decimal::from(-5);
+        // Blank headers.
+        let r = extract("Date,,,Amount\n2024-01-01,a,b,-5.00\n", 3).unwrap();
+        assert_eq!(amount_of(r), minus_five);
+        // Duplicate headers.
+        let r = extract("Date,X,X,Amount\n2024-01-01,a,b,-5.00\n", 3).unwrap();
+        assert_eq!(amount_of(r), minus_five);
+        // The last of a duplicated name, the index the duplicate-name error
+        // offers for it, and the first.
+        let csv = "Date,Amount,Amount\n2024-01-01,1.00,-5.00\n";
+        assert_eq!(amount_of(extract(csv, 2).unwrap()), minus_five);
+        assert_eq!(amount_of(extract(csv, 1).unwrap()), Decimal::from(1));
+        // Past the real width is still refused, with the real width.
+        let e = extract("Date,,,Amount\n2024-01-01,a,b,-5.00\n", 4)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("amount_column 4 is past the last column of this file (it has 4 columns"),
+            "{e}"
+        );
+    }
+
+    /// `transaction_id_column` is checked against the header as written: an
+    /// index into repeated names is in range, and the "same column as"
+    /// message names the header at that index, not a shifted one.
+    #[test]
+    fn test_transaction_id_column_with_duplicate_headers() {
+        let run = |id: usize| {
+            let mut config = ImporterConfig::csv()
+                .account("Assets:Bank")
+                .currency("USD")
+                .date_column("Date")
+                .amount_column_index(3)
+                .date_format("%Y-%m-%d")
+                .build()
+                .unwrap();
+            let ImporterType::Csv(c) = &mut config.importer_type;
+            c.transaction_id_column = Some(ColumnSpec::Index(id));
+            CsvImporter.extract_string("X,X,Date,Amount\nt1,t2,2024-01-01,-5.00\n", &config)
+        };
+        for id in [0, 1] {
+            let r = run(id).unwrap();
+            assert_eq!(r.directives.len(), 1, "{:?}", r.diagnostics);
+        }
+        let e = run(2).unwrap_err().to_string();
+        assert!(
+            e.contains("the same column as `date_column` (\"Date\")"),
+            "{e}"
+        );
+        let e = run(3).unwrap_err().to_string();
+        assert!(
+            e.contains("the same column as `amount_column` (\"Amount\")"),
+            "{e}"
+        );
+        let e = run(4).unwrap_err().to_string();
+        assert!(
+            e.contains(
+                "transaction_id_column 4 is past the last column of this file (it has 4 columns"
+            ),
+            "{e}"
         );
     }
 

@@ -1,1 +1,0 @@
-{"type":"transaction","date":"2024-02-1","postings":[{"account":"kr","units":{"number":"111111111055530","currency":"uA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"8.44444444400","total":"49871260133"},"currency":""}}]}

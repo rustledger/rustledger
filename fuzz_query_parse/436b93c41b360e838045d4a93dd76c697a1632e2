@@ -1,0 +1,4 @@
+SELECT	-B OVER(PARTITION BY a,e,
+
+
+C

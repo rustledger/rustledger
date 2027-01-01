@@ -277,6 +277,102 @@ fn test_having_alias_of_an_aggregate_still_runs() {
     );
 }
 
+/// An alias that shadows a column of the row source is typed as the target
+/// it names, as HAVING evaluates it (the alias first): `balance` is the
+/// count, not the postings' inventory. bean-query reads the row source's
+/// column there and refuses these (`greater(inventory, int)`), an rledger
+/// extension (compatibility.md Q-30) that answered in v0.25.0 and was
+/// refused by the up-front type check until it learned the aliases.
+#[test]
+fn test_having_alias_shadowing_a_column_is_typed_as_its_target() {
+    for (target, having, header, row) in [
+        ("count(*) AS balance", "balance > 1", "balance", "2"),
+        ("sum(number) AS cost", "cost > 0", "cost", "8"),
+        ("count(*) AS date", "date > 1", "date", "2"),
+        ("last(narration) AS number", "number = 'z'", "number", "z"),
+        ("count(*) AS position", "position >= 2", "position", "2"),
+        // Any case, and under an operator or parentheses.
+        (
+            "count(*) AS balance",
+            "(BALANCE + 1) * 2 > 5",
+            "balance",
+            "2",
+        ),
+        ("count(*) AS date", "date BETWEEN 1 AND 3", "date", "2"),
+        ("count(*) AS date", "NOT date < 1", "date", "2"),
+    ] {
+        let expected = lines(&[&format!("account,{header}"), &format!("Assets:A,{row}")]);
+        assert_eq!(
+            run(&format!(
+                "SELECT account, {target} {GROUPED} HAVING {having}"
+            )),
+            expected,
+            "{target} HAVING {having}"
+        );
+        // A table's rows are grouped by another evaluator, which reads the
+        // alias first too.
+        assert_eq!(
+            run(&format!(
+                "SELECT account, {target} FROM #postings {GROUPED} HAVING {having}"
+            )),
+            expected,
+            "FROM #postings: {target} HAVING {having}"
+        );
+    }
+}
+
+/// An alias that shadows nothing is typed as its target as well, so a
+/// comparison no type of it can make is refused before any row is read,
+/// as the same comparison on the aggregate itself is.
+#[test]
+fn test_having_alias_is_typed_before_any_row_is_read() {
+    assert_eq!(
+        run(&format!(
+            "SELECT account, count(*) AS cnt {GROUPED} HAVING cnt >= 2"
+        )),
+        lines(&["account,cnt", "Assets:A,2"])
+    );
+    assert_eq!(
+        run(&format!(
+            "SELECT account, count(*) AS cnt {GROUPED} HAVING cnt > 'x'"
+        )),
+        run(&format!(
+            "SELECT account, count(*) AS cnt {GROUPED} HAVING count(*) > 'x'"
+        ))
+    );
+    assert_eq!(
+        run(&format!(
+            "SELECT account, count(*) AS cnt {GROUPED} HAVING cnt > 'x'"
+        )),
+        Err("operator \"greater(int, str)\" not supported".to_string())
+    );
+}
+
+/// A HAVING clause that is ill-typed as evaluated is still refused: an
+/// alias of the wrong type, a column no alias shadows, and a column under a
+/// function call, which reads the row source, not the alias.
+#[test]
+fn test_having_ill_typed_is_still_refused() {
+    for (target, having, refusal) in [
+        ("sum(number) AS cost", "cost > 'x'", "greater(decimal, str)"),
+        ("last(narration) AS date", "date > 1", "greater(str, int)"),
+        ("count(*) AS cnt", "balance > 1", "greater(inventory, int)"),
+        (
+            "count(*) AS number",
+            "abs(number) = 'x'",
+            "equal(decimal, str)",
+        ),
+    ] {
+        assert_eq!(
+            run(&format!(
+                "SELECT account, {target} {GROUPED} HAVING {having}"
+            )),
+            Err(format!("operator \"{refusal}\" not supported")),
+            "{target} HAVING {having}"
+        );
+    }
+}
+
 /// `SELECT * FROM #accounts` is bean-query's three columns; `currencies`
 /// and `booking`, rledger's own, are still there by name.
 #[test]

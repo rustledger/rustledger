@@ -288,6 +288,27 @@ fn test_format_source_keeps_a_classic_mac_file_broken() {
     assert_roundtrip(src);
 }
 
+/// `fuzz_format_roundtrip` crash (#3612, `fuzz/regressions/
+/// fuzz_format_roundtrip/comment-glued-to-a-tag-before-cr`): the lexer ended
+/// a `;` comment glued to a tag ending in a capital (`#O;`) at a mid-line
+/// `\r`, as if the `O` were a lone capital (whose invalid token a `\r` ends),
+/// so `#.33` after the `\r` was a tag of its own. The emitter wrote the
+/// comment spaced from the tag (`#O ;`), where it ran through the `\r` as a
+/// comment does and took `#.33` with it: the certifier saw the comments
+/// change and kept the line as written. beancount reads `;\r#.33` as one
+/// comment either way, and so does the lexer now.
+#[test]
+fn test_format_source_spaces_a_comment_glued_to_a_tag_before_a_bare_cr() {
+    let src = "2323-2-3##O;\r#.33\n";
+    assert!(parse(src).errors.is_empty());
+    assert_eq!(format_source(src), "2323-2-3 # #O ;\r#.33\n");
+    assert_roundtrip(src);
+    assert_roundtrip("2323-2-3##O;\0\0\0\0\0\r#.33\n\0");
+    assert_roundtrip("2024-01-02 * #O;\rx\n");
+    assert_roundtrip("2024-01-02 * ^O;\rx\n");
+    assert_roundtrip("2024-01-01 open Assets:A X9B;c\rmore\n");
+}
+
 /// A BOM after the leading one is text the parser keeps in the tree. The
 /// formatter stripped the leading BOM and the parser then took the second for
 /// the leading one, and the top-level walk skipped a BOM token, so each pass

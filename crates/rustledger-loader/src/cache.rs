@@ -1109,13 +1109,20 @@ const CACHE_MAGIC: &[u8; 8] = b"RLEDGER\0";
 ///     would keep serving `Int`. No archived encoding moves.
 ///     `rustledger-wasm`'s `Ledger` archives the directives, so it bumps its
 ///     own version.
+/// v102: PARSER OUTPUT moved (#3612). A comment glued to a tag, a link or a
+///     longer currency that ends in a capital (`#O;c\rmore`) runs through a
+///     mid-line `\r` as every other comment does; the rest of the line was
+///     tokens of its own, often a parse error, so a v101 entry would keep
+///     serving that error or a phantom tag. No archived encoding moves.
+///     `rustledger-wasm`'s `Ledger` archives the directives, so it bumps its
+///     own version.
 ///
 /// Public so `rustledger-wasm` can pin its own cache version against this one.
 /// Both caches archive the same `Vec<Directive>`, so a parser change that
 /// alters PARSER OUTPUT has to bump both — and on #1942 only this one was
 /// bumped, which review caught rather than any test. See
 /// `loader_cache_version_is_pinned` in `rustledger-wasm/src/cache.rs`.
-pub const CACHE_VERSION: u32 = 101;
+pub const CACHE_VERSION: u32 = 102;
 
 /// Cache header stored at the start of cache files.
 #[derive(Debug, Clone)]
@@ -2560,7 +2567,9 @@ mod tests {
         // archived encoding moves.
         // v101 loads whole-number metadata as `Number`, not `Int` (parser output
         // only); no archived encoding moves.
-        const FIXTURE_VERSION: u32 = 101;
+        // v102 runs a comment glued to a tag through a mid-line `\r` (parser
+        // output only); no archived encoding moves.
+        const FIXTURE_VERSION: u32 = 102;
         assert_eq!(
             CACHE_VERSION, FIXTURE_VERSION,
             "CACHE_VERSION advanced past the fixture version; regenerate \
@@ -2766,7 +2775,9 @@ mod tests {
         // `MetaValue` layout is unchanged.
         // v101 stops the parser producing `MetaValue::Int` (values only); the
         // `MetaValue` layout is unchanged, `Int` included.
-        const FIXTURE_VERSION: u32 = 101;
+        // v102 runs a comment glued to a tag through a mid-line `\r` (parser
+        // output only); the `MetaValue` layout is unchanged.
+        const FIXTURE_VERSION: u32 = 102;
         const META_VALUE_LAYOUT_HASH: &str =
             "c8bc95189f883a016c0f484a370e1807357ddedc1e3d96b510434c0112250cca";
         assert_eq!(

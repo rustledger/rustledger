@@ -43,11 +43,11 @@ fn amount_strategy(currency: &'static str) -> impl Strategy<Value = Amount> {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(100))]
 
-    /// TLA+ AtMostOneNull:
+    /// TLA+ `AtMostOneNull`:
     /// At most one posting per currency can have a missing amount.
     ///
     /// If a transaction has two postings with missing amounts for the same
-    /// currency, interpolation should fail with MultipleMissing error.
+    /// currency, interpolation should fail with `MultipleMissing` error.
     #[test]
     fn prop_interpolation_at_most_one_null_enforced(
         amount1 in amount_strategy("USD"),
@@ -75,7 +75,7 @@ proptest! {
         );
     }
 
-    /// TLA+ CompleteImpliesBalanced:
+    /// TLA+ `CompleteImpliesBalanced`:
     /// After interpolation, sum(postings) = 0 for each currency.
     ///
     /// This is the fundamental invariant: interpolation produces balanced transactions.
@@ -105,10 +105,10 @@ proptest! {
         }
     }
 
-    /// TLA+ HasNullAccurate:
+    /// TLA+ `HasNullAccurate`:
     /// Interpolation correctly identifies which postings need filling.
     ///
-    /// The filled_indices should contain exactly the indices of postings
+    /// The `filled_indices` should contain exactly the indices of postings
     /// that were originally missing amounts.
     #[test]
     fn prop_interpolation_fills_correct_postings(
@@ -178,7 +178,7 @@ proptest! {
 
     /// Residual calculation is deterministic.
     ///
-    /// Calling calculate_residual twice should produce the same result.
+    /// Calling `calculate_residual` twice should produce the same result.
     #[test]
     fn prop_residual_is_deterministic(
         amounts in prop::collection::vec(amount_strategy("USD"), 1..5),

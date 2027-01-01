@@ -45,7 +45,7 @@ fn amount_strategy(max: i64) -> impl Strategy<Value = i64> {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ IdentityProperty:
+    /// TLA+ `IdentityProperty`:
     /// convert(X, X) = identity for any currency X.
     ///
     /// When getting the price of a currency in terms of itself,
@@ -68,7 +68,7 @@ proptest! {
         );
     }
 
-    /// TLA+ SelfPricesNeverSet:
+    /// TLA+ `SelfPricesNeverSet`:
     /// price(X, X) is never stored in the database.
     ///
     /// The database should reject or ignore price directives where
@@ -102,7 +102,7 @@ proptest! {
         );
     }
 
-    /// TLA+ InverseReciprocal:
+    /// TLA+ `InverseReciprocal`:
     /// price(A, B) = 1 / price(B, A) when both exist.
     ///
     /// If we have a direct price for A->B, then looking up B->A
@@ -145,7 +145,7 @@ proptest! {
         }
     }
 
-    /// TLA+ ChainTransitivity:
+    /// TLA+ `ChainTransitivity`:
     /// price(A, C) = price(A, B) * price(B, C) for intermediate B.
     ///
     /// When A->C is not available but A->B and B->C are,
@@ -197,7 +197,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(30))]
 
-    /// TLA+ FilterCorrectness:
+    /// TLA+ `FilterCorrectness`:
     /// WHERE clause selects only matching rows.
     ///
     /// All returned rows must satisfy the filter predicate.
@@ -238,7 +238,7 @@ proptest! {
         }
     }
 
-    /// TLA+ CountAccuracy:
+    /// TLA+ `CountAccuracy`:
     /// COUNT returns exact count of matching rows.
     #[test]
     fn prop_count_accuracy(
@@ -272,7 +272,7 @@ proptest! {
         );
     }
 
-    /// TLA+ SumAccuracy:
+    /// TLA+ `SumAccuracy`:
     /// SUM returns exact sum of matching values.
     ///
     /// The sum of all posting amounts should equal the expected total.
@@ -314,7 +314,7 @@ proptest! {
         }
     }
 
-    /// TLA+ ResultMatchesSelection:
+    /// TLA+ `ResultMatchesSelection`:
     /// Filtered results match the selection criteria.
     ///
     /// When filtering by account type, only matching accounts appear.
@@ -356,7 +356,7 @@ proptest! {
         }
     }
 
-    /// TLA+ NoDuplicatePostings:
+    /// TLA+ `NoDuplicatePostings`:
     /// Each posting appears at most once in results (without DISTINCT).
     ///
     /// Query results shouldn't duplicate postings unless explicitly requested.

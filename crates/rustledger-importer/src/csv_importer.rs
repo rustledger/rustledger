@@ -2415,7 +2415,8 @@ not-a-date,Coffee,-5.00
             .narration_column_index(1)
             .amount_column_index(99) // Out of bounds
             .has_header(false)
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         let csv_content = r"2024-01-15,Coffee,-5.00
 ";
@@ -2485,7 +2486,8 @@ not-a-date,Coffee,-5.00
             .narration_column("Description")
             .debit_column("Debit")
             // No credit column
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         let csv_content = r"Date,Description,Debit
 2024-01-15,Withdrawal,100.00
@@ -2510,7 +2512,8 @@ not-a-date,Coffee,-5.00
             .narration_column("Description")
             .credit_column("Credit")
             // No debit column
-            .build().unwrap();
+            .build()
+            .unwrap();
 
         let csv_content = r"Date,Description,Credit
 2024-01-15,Deposit,100.00

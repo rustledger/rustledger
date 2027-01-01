@@ -2846,7 +2846,10 @@ mod tests {
             Directive::Open(Open::new(date(2024, 1, 1), "Income:Salary")),
             Directive::Transaction(
                 Transaction::new(date(2024, 1, 15), "Test")
-                    .with_synthesized_posting(Posting::new("Assets:Bank", Amount::new(dec!(100.00), "EUR"))) // EUR not allowed!
+                    .with_synthesized_posting(Posting::new(
+                        "Assets:Bank",
+                        Amount::new(dec!(100.00), "EUR"),
+                    )) // EUR not allowed!
                     .with_synthesized_posting(Posting::new(
                         "Income:Salary",
                         Amount::new(dec!(-100.00), "EUR"),

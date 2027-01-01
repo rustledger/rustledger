@@ -1825,14 +1825,17 @@ fn run_booking(
         // inventory, the ones booking never reads included.
         // A fast path (`FastPath::UnreadInventories`): off, every account
         // keeps its inventory.
-        .with_unread_inventories(if balances.is_some()
-            || !rustledger_core::fast_paths::on(
-                rustledger_core::fast_paths::FastPath::UnreadInventories,
-            ) {
-            None
-        } else {
-            rustledger_booking::UnreadInventories::of(directives.iter().map(|s| &s.value))
-        });
+        .with_unread_inventories(
+            if balances.is_some()
+                || !rustledger_core::fast_paths::on(
+                    rustledger_core::fast_paths::FastPath::UnreadInventories,
+                )
+            {
+                None
+            } else {
+                rustledger_booking::UnreadInventories::of(directives.iter().map(|s| &s.value))
+            },
+        );
     engine.register_account_methods(directives.iter().map(|s| &s.value));
 
     // Build an index ordered for booking. `directives` is already in

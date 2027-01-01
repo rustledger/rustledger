@@ -7380,7 +7380,7 @@ proptest::proptest! {
     /// Two buys at different cost bases — the position aggregates,
     /// and the unrealized gain at any market price is
     ///
-    ///   (units_a + units_b) * market - (cost_a*units_a + cost_b*units_b)
+    /// `(units_a + units_b) * market - (cost_a * units_a + cost_b * units_b)`
     ///
     /// Pins the position-aggregation invariant. Pre-fix
     /// `prop_unrealized_warning_amount_matches_units_times_delta` only

@@ -74,7 +74,7 @@ fn inventory_snapshot(inv: &Inventory) -> LotSnapshot {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(100))]
 
-    /// TLA+ ConservationInvariant:
+    /// TLA+ `ConservationInvariant`:
     /// inventory + totalReduced = totalAdded
     ///
     /// After any sequence of add/reduce operations, the units must be
@@ -135,7 +135,7 @@ proptest! {
         }
     }
 
-    /// TLA+ NonNegativeInventory:
+    /// TLA+ `NonNegativeInventory`:
     /// inventory >= 0 (for non-NONE booking methods)
     ///
     /// Overselling MUST fail — and per the refinement obligation, the failed
@@ -189,7 +189,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ FIFOCorrect:
+    /// TLA+ `FIFOCorrect`:
     /// FIFO selects the lot with the oldest date
     #[test]
     fn prop_fifo_selects_oldest(
@@ -230,7 +230,7 @@ proptest! {
         }
     }
 
-    /// TLA+ LIFOCorrect:
+    /// TLA+ `LIFOCorrect`:
     /// LIFO selects the lot with the newest date
     #[test]
     fn prop_lifo_selects_newest(
@@ -270,7 +270,7 @@ proptest! {
         }
     }
 
-    /// TLA+ HIFOCorrect:
+    /// TLA+ `HIFOCorrect`:
     /// HIFO selects the lot with the highest cost
     #[test]
     fn prop_hifo_selects_highest_cost(
@@ -317,7 +317,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(100))]
 
-    /// TLA+ TransactionsBalance:
+    /// TLA+ `TransactionsBalance`:
     /// For any transfer, debits = credits (amount is conserved)
     #[test]
     fn prop_transfer_conserves_amount(
@@ -372,7 +372,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ STRICTCorrect (Python-compatible, issue #737):
+    /// TLA+ `STRICTCorrect` (Python-compatible, issue #737):
     /// STRICT booking errors with `AmbiguousMatch` when a wildcard reduction
     /// targets multiple lots with *different* costs. The user must
     /// disambiguate by specifying a cost, date, or label.
@@ -406,7 +406,7 @@ proptest! {
         );
     }
 
-    /// TLA+ STRICTCorrect:
+    /// TLA+ `STRICTCorrect`:
     /// STRICT booking succeeds when exactly one lot matches
     #[test]
     fn prop_strict_succeeds_with_one_lot(
@@ -452,7 +452,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ NONECorrect:
+    /// TLA+ `NONECorrect`:
     /// NONE booking allows any reduction (most permissive)
     #[test]
     fn prop_none_allows_any_reduction(
@@ -491,7 +491,7 @@ proptest! {
         );
     }
 
-    /// TLA+ NONECorrect ConservationInvariant:
+    /// TLA+ `NONECorrect` `ConservationInvariant`:
     /// Balance CAN go negative - short positions allowed with NONE
     #[test]
     fn prop_none_conservation_invariant(
@@ -538,7 +538,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ AVERAGECorrect:
+    /// TLA+ `AVERAGECorrect`:
     /// AVERAGE booking computes weighted average cost
     #[test]
     fn prop_average_weighted_cost(
@@ -575,7 +575,7 @@ proptest! {
         );
     }
 
-    /// TLA+ AVERAGECorrect:
+    /// TLA+ `AVERAGECorrect`:
     /// AVERAGE maintains conservation invariant
     /// Note: AVERAGE booking returns all positions before averaging in `matched`,
     /// so we verify conservation using the requested reduction amount.
@@ -621,7 +621,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ ConservationPerCurrency:
+    /// TLA+ `ConservationPerCurrency`:
     /// inventory[c] + totalReduced[c] = totalAdded[c] for each currency.
     ///
     /// Each currency maintains its own conservation invariant independently.
@@ -690,7 +690,7 @@ proptest! {
         );
     }
 
-    /// TLA+ NonNegativeInventory:
+    /// TLA+ `NonNegativeInventory`:
     /// All currencies maintain non-negative inventory.
     #[test]
     fn prop_multi_currency_non_negative(
@@ -734,7 +734,7 @@ proptest! {
         );
     }
 
-    /// TLA+ NoCurrencyMixing / Isolation:
+    /// TLA+ `NoCurrencyMixing` / Isolation:
     /// Operations on one currency don't affect another currency's balance.
     #[test]
     fn prop_multi_currency_isolation(
@@ -775,7 +775,7 @@ proptest! {
         );
     }
 
-    /// TLA+ ReduceBoundPerCurrency:
+    /// TLA+ `ReduceBoundPerCurrency`:
     /// Total reduced can never exceed total added for any currency.
     #[test]
     fn prop_multi_currency_reduce_bound(
@@ -830,9 +830,9 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// StrictWithSize exact-size property:
+    /// `StrictWithSize` exact-size property:
     /// When a reduction amount exactly matches one lot's size,
-    /// STRICT_WITH_SIZE should succeed (not raise AmbiguousMatch).
+    /// `STRICT_WITH_SIZE` should succeed (not raise `AmbiguousMatch`).
     #[test]
     fn prop_strict_with_size_exact_match_succeeds(
         lot1_size in 1i64..50,
@@ -880,7 +880,7 @@ proptest! {
         }
     }
 
-    /// StrictWithSize conservation:
+    /// `StrictWithSize` conservation:
     /// After a successful reduction, total inventory units must decrease
     /// by exactly the reduction amount.
     #[test]
@@ -918,9 +918,9 @@ proptest! {
         }
     }
 
-    /// StrictWithSize ambiguity:
+    /// `StrictWithSize` ambiguity:
     /// When no lot exactly matches the reduction size AND the total doesn't
-    /// match, STRICT_WITH_SIZE should raise AmbiguousMatch for 2+ lots
+    /// match, `STRICT_WITH_SIZE` should raise `AmbiguousMatch` for 2+ lots
     /// with different costs.
     #[test]
     fn prop_strict_with_size_ambiguous_when_no_exact_match(

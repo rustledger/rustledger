@@ -58,8 +58,10 @@ pub fn unopened_account_errors(
         // nothing, so exempting it there restored the silent misreport this check
         // exists to catch.
         .filter(|b| {
-            let covered_by_a_child =
-                children && opened.iter().any(|o| rustledger_core::is_subaccount_or_equal(o, &b.account));
+            let covered_by_a_child = children
+                && opened
+                    .iter()
+                    .any(|o| rustledger_core::is_subaccount_or_equal(o, &b.account));
             !opened.contains(b.account.as_str()) && !covered_by_a_child
         })
         .filter(|b| seen.insert(b.account.clone()))

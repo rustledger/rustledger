@@ -1,1 +1,0 @@
-- **BQL `splitcomp()` counts a negative index from the end, as bean-query does**: `splitcomp(account, ':', -1)` gave the first component instead of the last, with no error (#3503).

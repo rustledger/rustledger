@@ -10,12 +10,12 @@
     {
       "name": "rledger",
       "description": "Agent skill that teaches Claude to drive the rledger CLI (rustledger, a fast Rust implementation of Beancount): check, BQL queries, format, reports, imports, and fixes for Beancount errors.",
-      "version": "0.25.0",
+      "version": "0.26.0",
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/rustledger/rustledger.git",
         "path": "skills/rledger",
-        "ref": "v0.25.0"
+        "ref": "v0.26.0"
       },
       "author": {
         "name": "rustledger",

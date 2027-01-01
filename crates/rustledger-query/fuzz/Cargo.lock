@@ -957,7 +957,7 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustledger-booking"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bigdecimal",
  "rust_decimal",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-budget"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "jiff",
  "rust_decimal",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bigdecimal",
  "imbl",
@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-loader"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-ops"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "blake3",
  "jiff",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-parser"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "logos",
  "memchr",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-plugin"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "bigdecimal",
@@ -1076,14 +1076,14 @@ dependencies = [
 
 [[package]]
 name = "rustledger-plugin-types"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rustledger-query"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "jiff",
  "parking_lot",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-returns"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "rust_decimal",
  "rustledger-core",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-validate"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bigdecimal",
  "jiff",

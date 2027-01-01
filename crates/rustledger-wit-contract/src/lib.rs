@@ -760,7 +760,7 @@ impl Report {
         if !compatible.is_empty() {
             let _ = writeln!(
                 s,
-                "<details><summary>Compatible WIT additions ({})</summary>\n",
+                "<details><summary>Compatible WIT changes ({})</summary>\n",
                 compatible.len()
             );
             for ch in &compatible {

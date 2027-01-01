@@ -279,7 +279,7 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(256))]
 
-    /// CostSpec matching is reflexive (a spec matches its own cost)
+    /// `CostSpec` matching is reflexive (a spec matches its own cost)
     #[test]
     fn prop_cost_spec_matches_self(cost in arb_cost()) {
         let spec = CostSpec::empty()

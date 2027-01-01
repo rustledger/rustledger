@@ -101,9 +101,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.13"
+version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af4b03738931e2778b1086eb155f0d5a82e1e0197ebee01483c1a23a6e3ba2e4"
+checksum = "6748d478e5cb88a3b8c8c10c8fc0923473780cb4dd5daab8a4218d868aa75347"
 dependencies = [
  "proc-macro2",
  "quote",

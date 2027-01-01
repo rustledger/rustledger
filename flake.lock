@@ -3,11 +3,11 @@
     "advisory-db": {
       "flake": false,
       "locked": {
-        "lastModified": 1798635010,
-        "narHash": "sha256-ViImjM9RKPj0cCpQtGp7maOAYxtOdZ06qKactaal/Gs=",
+        "lastModified": 1798731408,
+        "narHash": "sha256-Dq35ZSSW1AHMiMocLpkb3Eklr9ISx/8x925YVitEI2c=",
         "owner": "rustsec",
         "repo": "advisory-db",
-        "rev": "3231c6234257742c4c9db43aa07cf9eaad7f9279",
+        "rev": "2c08579b19db877c22036ec4984dbabc8351daa2",
         "type": "github"
       },
       "original": {
@@ -151,11 +151,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796678579,
-        "narHash": "sha256-2Q/NnIZQfZPvRPTXRUA0+3CCPJ8MvgqtYmSM3Q+wz0s=",
+        "lastModified": 1798583734,
+        "narHash": "sha256-/fq1kkwCDiBaVTppsQ7Ql3ksjweIrF8PG2Phs+OlS7c=",
         "owner": "numtide",
         "repo": "treefmt-nix",
-        "rev": "a6b1779a5e91ce6f4533c1dba3317c5f2d71510a",
+        "rev": "92832c14a6cf82a569141f2b3399acf114c16d33",
         "type": "github"
       },
       "original": {

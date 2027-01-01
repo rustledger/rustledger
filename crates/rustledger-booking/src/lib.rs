@@ -2427,7 +2427,9 @@ mod tests {
             .with_synthesized_posting(
                 Posting::new("Assets:Stock", Amount::new(dec!(10), "AAPL")).with_cost(
                     CostSpec::empty()
-                        .with_number(rustledger_core::CostNumber::PerUnit { value: dec!(150.00) })
+                        .with_number(rustledger_core::CostNumber::PerUnit {
+                            value: dec!(150.00),
+                        })
                         .with_currency("USD"),
                 ),
             )
@@ -2435,7 +2437,9 @@ mod tests {
             .with_synthesized_posting(
                 Posting::new("Assets:Bond", Amount::new(dec!(-3), "BOND")).with_cost(
                     CostSpec::empty()
-                        .with_number(rustledger_core::CostNumber::Total { value: dec!(450.00) })
+                        .with_number(rustledger_core::CostNumber::Total {
+                            value: dec!(450.00),
+                        })
                         .with_currency("USD"),
                 ),
             )
@@ -2450,7 +2454,10 @@ mod tests {
                     .with_price(PriceAnnotation::total(Amount::new(dec!(26.00), "EUR"))),
             )
             // simple
-            .with_synthesized_posting(Posting::new("Assets:Cash", Amount::new(dec!(-12.34), "USD")));
+            .with_synthesized_posting(Posting::new(
+                "Assets:Cash",
+                Amount::new(dec!(-12.34), "USD"),
+            ));
 
         let fast = calculate_residual(&txn).expect("fixture fits in Decimal");
         let precise = calculate_residual_precise(&txn);

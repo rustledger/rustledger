@@ -48,7 +48,7 @@ fn complete(number: Decimal, currency: &str) -> Option<IncompleteAmount> {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ ValidationCorrect ErrorMeansFirstMismatch:
+    /// TLA+ `ValidationCorrect` `ErrorMeansFirstMismatch`:
     /// If a balance assertion error is reported, the expected and actual differ
     ///
     /// Note: With beancount's 2x tolerance multiplier for balance assertions,
@@ -132,7 +132,7 @@ proptest! {
         );
     }
 
-    /// TLA+ ValidationCorrect ErrorDetailsConsistent:
+    /// TLA+ `ValidationCorrect` `ErrorDetailsConsistent`:
     /// No error when balance assertion matches actual balance
     #[test]
     fn prop_no_error_when_balance_matches(
@@ -207,7 +207,7 @@ proptest! {
         );
     }
 
-    /// TLA+ ValidationCorrect NonNegativeBalance:
+    /// TLA+ `ValidationCorrect` `NonNegativeBalance`:
     /// Balance tracking is accurate across multiple transactions
     #[test]
     fn prop_balance_tracking_accurate(
@@ -387,9 +387,9 @@ proptest! {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(50))]
 
-    /// TLA+ ValidationCorrect: Validation is deterministic.
+    /// TLA+ `ValidationCorrect`: Validation is deterministic.
     ///
-    /// Running validate() twice on the same directives should produce
+    /// Running `validate()` twice on the same directives should produce
     /// identical error sets.
     #[test]
     fn prop_validation_deterministic(
@@ -460,7 +460,7 @@ proptest! {
         }
     }
 
-    /// TLA+ ValidationCorrect: Tolerance bounds are respected.
+    /// TLA+ `ValidationCorrect`: Tolerance bounds are respected.
     ///
     /// Balance assertions within tolerance should pass.
     /// Balance assertions outside tolerance should fail.
@@ -584,7 +584,7 @@ proptest! {
         );
     }
 
-    /// TLA+ ValidationCorrect: First error detected is accurate.
+    /// TLA+ `ValidationCorrect`: First error detected is accurate.
     ///
     /// Multiple balance assertion failures should all be reported with
     /// accurate expected vs actual values.

@@ -119,7 +119,7 @@ fn extract_transaction_date(wrapper: &DirectiveWrapper) -> Option<&str> {
 proptest! {
     #![proptest_config(rustledger_proptest::config!(30))]
 
-    /// TLA+ PluginsInOrder:
+    /// TLA+ `PluginsInOrder`:
     /// Plugin N+1 doesn't start before plugin N completes.
     ///
     /// When executing multiple plugins, they must run sequentially in
@@ -171,7 +171,7 @@ proptest! {
         }
     }
 
-    /// TLA+ DirectivesInOrder:
+    /// TLA+ `DirectivesInOrder`:
     /// Each plugin processes directives in sequence.
     ///
     /// Within a plugin, directives are processed in their natural order
@@ -228,7 +228,7 @@ proptest! {
         }
     }
 
-    /// TLA+ NoFutureDirectives:
+    /// TLA+ `NoFutureDirectives`:
     /// A plugin can only see directives added by earlier plugins.
     ///
     /// Plugin N doesn't see directives added by plugin N+1.

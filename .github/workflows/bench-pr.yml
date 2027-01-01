@@ -86,7 +86,7 @@ jobs:
           save-if: false
       # Builds the rustledger-wasm package as release-build.yml ships it
       # (`wasm-pack build --target web --release`, wasm-opt included).
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: wasm-pack@0.15.2
       - name: Set up Python

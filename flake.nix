@@ -69,7 +69,7 @@
           # hash fails loudly and prints the right one). See AGENTS.md
           # "Toolchain Bumps".
           toolchainChannel = (lib.importTOML ./rust-toolchain.toml).toolchain.channel;
-          toolchainHash = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
+          toolchainHash = "sha256-t1CsQqHaN+T3yycrJ5JtzP14MqXFAuxXBqS7nG4fRB8=";
           pinned = {
             name = toolchainChannel;
             sha256 = toolchainHash;

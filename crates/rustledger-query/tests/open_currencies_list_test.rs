@@ -8,8 +8,7 @@
 //! `#accounts`' own `currencies` column is the same list.
 //!
 //! Expected values are bean-query's (beanquery 0.2.0 on beancount 3.2.3) on
-//! the same ledger, but for `#accounts`' order (rledger's is by account name,
-//! bean-query's the ledger's) and `currencies`, a column only rledger has.
+//! the same ledger, but for `currencies`, a column only rledger has.
 
 use rustledger_core::Directive;
 use rustledger_query::{Executor, Value, parse};
@@ -53,19 +52,14 @@ fn test_open_currencies_is_the_declared_list() {
         rows("SELECT account, open.currencies, currencies FROM #accounts"),
         vec![
             vec![
-                s("Assets:Also"),
-                list(&["USD", "EUR"]),
-                list(&["USD", "EUR"])
+                s("Assets:Cash"),
+                list(&["USD", "EUR", "CAD"]),
+                list(&["USD", "EUR", "CAD"]),
             ],
             vec![
                 s("Assets:Bank"),
                 list(&["EUR", "USD"]),
                 list(&["EUR", "USD"])
-            ],
-            vec![
-                s("Assets:Cash"),
-                list(&["USD", "EUR", "CAD"]),
-                list(&["USD", "EUR", "CAD"]),
             ],
             vec![
                 s("Assets:Dup"),
@@ -74,6 +68,11 @@ fn test_open_currencies_is_the_declared_list() {
             ],
             vec![
                 s("Assets:Euro"),
+                list(&["USD", "EUR"]),
+                list(&["USD", "EUR"])
+            ],
+            vec![
+                s("Assets:Also"),
                 list(&["USD", "EUR"]),
                 list(&["USD", "EUR"])
             ],
@@ -128,7 +127,7 @@ fn test_open_currencies_order_and_distinct_match_bean_query() {
     );
     assert_eq!(
         rows("SELECT DISTINCT open.currencies FROM #accounts WHERE account ~ 'Also|Euro|Bank'"),
-        vec![vec![list(&["USD", "EUR"])], vec![list(&["EUR", "USD"])]]
+        vec![vec![list(&["EUR", "USD"])], vec![list(&["USD", "EUR"])]]
     );
 }
 

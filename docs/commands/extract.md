@@ -49,8 +49,8 @@ rledger extract [OPTIONS] [FILE]
 | `--amount-column <COL>`     | Amount column name or index [default: Amount]                                              |
 | `--amount-locale <LOCALE>`  | Locale for parsing amounts (e.g., `de_DE` for `1.234,56`)                                  |
 | `--amount-format <FMT>`     | Fixed-width amount pattern (e.g., `#,##0.00`); must match the whole cell                   |
-| `--debit-column <COL>`      | Debit column (for separate debit/credit)                                                   |
-| `--credit-column <COL>`     | Credit column (for separate debit/credit)                                                  |
+| `--debit-column <COL>`      | Debit column name or index (for separate debit/credit)                                     |
+| `--credit-column <COL>`     | Credit column name or index (for separate debit/credit)                                    |
 | `--delimiter <CHAR>`        | CSV delimiter [default: ,]                                                                 |
 | `--skip-rows <N>`           | Number of header rows to skip [default: 0]                                                 |
 | `--invert-sign`             | Invert sign of amounts                                                                     |
@@ -378,7 +378,9 @@ account = "Assets:Bank:MyBank"
 # not allow is a warning.
 currency = "EUR"
 
-# Column mapping (0-indexed)
+# Column mapping (0-indexed). Every column key below, including
+# debit_column, credit_column, currency_column, transaction_id_column and
+# secondary_date_column, takes a 0-based index or a header name.
 date_column = 0
 payee_column = 1
 narration_column = 2

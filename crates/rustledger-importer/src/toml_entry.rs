@@ -82,13 +82,15 @@ pub struct ImporterEntry {
     pub debit_column: Option<toml::Value>,
     /// Credit column name or index.
     pub credit_column: Option<toml::Value>,
-    /// A second date column (header name) to preserve as transaction metadata
-    /// — e.g. a value date alongside the booking `date_column` (#1623).
-    pub secondary_date_column: Option<String>,
+    /// A second date column (header name or 0-based index) to preserve as
+    /// transaction metadata — e.g. a value date alongside the booking
+    /// `date_column` (#1623).
+    pub secondary_date_column: Option<toml::Value>,
     /// strftime-style format for `secondary_date_column` (default: `date_format`).
     pub secondary_date_format: Option<String>,
     /// Metadata key the secondary date is stored under (default: a slug of the
-    /// column name, e.g. `value_date`).
+    /// column name, e.g. `value_date`; `secondary_date` for a column given by
+    /// index).
     pub secondary_date_key: Option<String>,
     /// IANA time zone (`Europe/Berlin`) the importer works in. A date-time
     /// cell with no offset is read as local time in it, and the entry's date
@@ -651,20 +653,29 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
     if let Some(ref fmt) = entry.date_format {
         builder = builder.date_format(fmt);
     }
-    if let Some(ref col) = entry.secondary_date_column {
+    if let Some(ref val) = entry.secondary_date_column {
+        let col = require_column_value("secondary_date_column", val)?;
         // Format defaults to the primary date format; key defaults to a slug of
-        // the column name (e.g. "Value Date" -> "value_date").
+        // the column name (e.g. "Value Date" -> "value_date"), or to
+        // `secondary_date` for an index, which names no column (#3589).
         let fmt = entry
             .secondary_date_format
             .clone()
             .or_else(|| entry.date_format.clone())
             .unwrap_or_else(|| "%Y-%m-%d".to_string());
-        let key = entry.secondary_date_key.clone().unwrap_or_else(|| {
-            col.trim()
-                .to_lowercase()
-                .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
-        });
-        builder = builder.secondary_date(col, fmt, key);
+        let key = |default: String| entry.secondary_date_key.clone().unwrap_or(default);
+        builder = apply_column(
+            builder,
+            &col,
+            |b, i| b.secondary_date_index(i, fmt.clone(), key("secondary_date".to_string())),
+            |b, n| {
+                let slug = n
+                    .trim()
+                    .to_lowercase()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+                b.secondary_date(n, fmt.clone(), key(slug))
+            },
+        );
     }
     if let Some(ref zone) = entry.time_zone {
         builder = builder.time_zone(zone);
@@ -719,11 +730,21 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
     }
     if let Some(ref val) = entry.debit_column {
         let col = require_column_value("debit_column", val)?;
-        builder = builder.debit_column(&col);
+        builder = apply_column(
+            builder,
+            &col,
+            CsvConfigBuilder::debit_column_index,
+            |b, n| b.debit_column(n),
+        );
     }
     if let Some(ref val) = entry.credit_column {
         let col = require_column_value("credit_column", val)?;
-        builder = builder.credit_column(&col);
+        builder = apply_column(
+            builder,
+            &col,
+            CsvConfigBuilder::credit_column_index,
+            |b, n| b.credit_column(n),
+        );
     }
     if let Some(ref locale) = entry.amount_locale {
         builder = builder.amount_locale(parse_amount_locale(locale)?);
@@ -843,14 +864,8 @@ pub fn entry_toml_from_inferred(
     if let Some(ref c) = inferred.currency_column {
         t.insert("currency_column".into(), col(c));
     }
-    // Inference only ever produces a Name column here (secondary-date
-    // detection is header-gated — see `csv_inference`'s SecondaryDate
-    // construction), so the Name-only match is lossless. Pinned by
-    // `inferred_secondary_date_is_always_named`.
-    if let Some(ref sd) = inferred.secondary_date
-        && let ColumnSpec::Name(ref n) = sd.column
-    {
-        t.insert("secondary_date_column".into(), Value::String(n.clone()));
+    if let Some(ref sd) = inferred.secondary_date {
+        t.insert("secondary_date_column".into(), col(&sd.column));
         t.insert(
             "secondary_date_format".into(),
             Value::String(sd.format.clone()),

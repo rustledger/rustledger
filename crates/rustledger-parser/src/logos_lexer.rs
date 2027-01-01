@@ -1820,6 +1820,14 @@ pub(crate) struct TokenIter<'src> {
     /// skipping it keeps a long flag-led run (`P"x"T"x"T...`) linear instead of
     /// rescanning the run back to its start for each of its capitals.
     flag_led_run_until: usize,
+    /// End of the last lone capital emitted as a token (a one-letter
+    /// `Currency` or `Flag`), if any. A comment marker that starts there is
+    /// glued to it (`T;c`): the inside of beancount's invalid token, not a
+    /// comment, so the comment step leaves its `\r` alone. Read from the
+    /// token, not the bytes: a tag, a link or a longer currency can end in a
+    /// capital too (`#O;`, `^O;`, `X9B;`), and a comment after one runs
+    /// through a mid-line `\r` like any other (#3612).
+    lone_capital_end: Option<usize>,
     pending: Option<(Token<'src>, Span)>,
     /// Whether [`Self::next_kind`] runs: `keep_whitespace` (the CST path
     /// only) with `lex_fast` on ([`FastPath::Lexer`]). One field, so the
@@ -1852,6 +1860,7 @@ impl<'src> TokenIter<'src> {
             stray_cr_failed_until: 0,
             capital_run_clean_until: 0,
             flag_led_run_until: 0,
+            lone_capital_end: None,
             pending: None,
         }
     }
@@ -2771,7 +2780,9 @@ impl<'src> TokenIter<'src> {
         // A CRLF's `\r`, and a stray run before the line ending, stay out
         // (`line_end_before_newline`). A `;` glued to a lone capital
         // (`T;c`) is not a comment there but part of an invalid token,
-        // which a `\r` ends like any blank, so that run is left alone.
+        // which a `\r` ends like any blank, so that run is left alone: a
+        // capital this iterator emitted as a token (`lone_capital_end`),
+        // never a byte that only looks like one (a tag's `#O;`, #3612).
         if let Ok(
             Token::Comment(_)
             | Token::PercentComment(_)
@@ -2779,7 +2790,7 @@ impl<'src> TokenIter<'src> {
             | Token::EmacsDirective(_),
         ) = result
             && source.as_bytes().get(span.end) == Some(&b'\r')
-            && !glued_to_lone_capital(source.as_bytes(), span.start)
+            && self.lone_capital_end != Some(span.start)
         {
             let line_end = line_end_before_newline(source, span.start);
             if line_end > span.end {
@@ -2793,6 +2804,10 @@ impl<'src> TokenIter<'src> {
                     _ => Token::EmacsDirective(text),
                 });
             }
+        }
+
+        if is_lone_capital(&result) {
+            self.lone_capital_end = Some(span.end);
         }
 
         if !self.keep_whitespace && matches!(result, Ok(Token::Whitespace(_) | Token::CrBlank(_))) {
@@ -3156,20 +3171,6 @@ fn line_end_before_newline(source: &str, from: usize) -> usize {
     from + line[run_start..]
         .find('\r')
         .map_or(line.len(), |i| run_start + i)
-}
-
-/// Whether the byte before `at` is a lone capital: an uppercase letter with
-/// no account, currency or word character before it. beancount's `CAPITAL`
-/// needs a space, a tab or a `\n` after it, so a comment marker glued to one
-/// (`T;c`) is the inside of an invalid token, not the start of a comment.
-fn glued_to_lone_capital(bytes: &[u8], at: usize) -> bool {
-    // A digit or a `-` before it ends a date or a number (`2024-01-02T;`),
-    // so only letters and account or currency punctuation run a word on.
-    let continues = |b: u8| b.is_ascii_alphabetic() || b":_.'/".contains(&b);
-    match at.checked_sub(1).map(|i| bytes[i]) {
-        Some(c) if c.is_ascii_uppercase() => at < 2 || !continues(bytes[at - 2]),
-        _ => false,
-    }
 }
 
 fn tokenize_inner(source: &str, keep_whitespace: bool) -> Vec<(Token<'_>, Span)> {
@@ -3759,6 +3760,46 @@ mod tests {
         let tokens = tokenize_lossless("# a\rb\r\n");
         assert!(matches!(tokens[0].0, Token::Comment("# a\rb")));
         assert!(matches!(tokens[1].0, Token::Newline));
+    }
+
+    /// A `;` comment glued to a token that ends in a capital but is no lone
+    /// capital (a tag, a link, a currency of more letters) runs through a
+    /// mid-line `\r` like any other comment (#3612). It used to stop there,
+    /// as after a lone capital, so the rest of the line lexed as tokens of
+    /// its own (`#.33` a tag beancount never sees). Glued to a lone capital
+    /// it still stops: the `\r` ends beancount's invalid token (`B;c`).
+    #[test]
+    fn test_tokenize_lossless_comment_glued_to_a_capital_ending_token_takes_its_cr() {
+        let comment_after = |src: &str, first: Token<'_>| -> String {
+            let tokens = tokenize_lossless(src);
+            let at = tokens
+                .iter()
+                .position(|(t, _)| *t == first)
+                .unwrap_or_else(|| panic!("{src:?}: no {first:?} in {tokens:?}"));
+            match tokens.get(at + 1) {
+                Some((Token::Comment(text), _)) => (*text).to_string(),
+                other => panic!("{src:?}: {other:?} after {first:?}"),
+            }
+        };
+        for (src, first, comment) in [
+            ("2323-2-3##O;\r#.33\n", Token::Tag("#O"), ";\r#.33"),
+            ("2024-01-02 * #O;\rx\n", Token::Tag("#O"), ";\rx"),
+            ("2024-01-02 * #a-O;\rx\n", Token::Tag("#a-O"), ";\rx"),
+            ("2024-01-02 * ^O;\rx\n", Token::Link("^O"), ";\rx"),
+            (
+                "2024-01-01 open Assets:A X9B;c\rmore\n",
+                Token::Currency("X9B"),
+                ";c\rmore",
+            ),
+        ] {
+            assert_eq!(comment_after(src, first), comment, "{src:?}");
+        }
+        // Glued to a transaction's lone-capital flag (a one-letter
+        // `Currency` here), which stays a token.
+        assert_eq!(
+            comment_after("2024-01-02 P;c\rmore\n", Token::Currency("P")),
+            ";c"
+        );
     }
 
     #[test]

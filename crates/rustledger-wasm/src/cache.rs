@@ -920,7 +920,9 @@ use crate::types::{Error, LedgerOptions};
 /// the symlink's target.
 /// v189: loader v101 (#3591): a whole-number metadata or `custom` value is
 /// archived as `MetaValue::Number`, where it was `MetaValue::Int`.
-pub const CACHE_VERSION: u32 = 189;
+/// v190: loader v102 (#3612): a comment glued to a tag, a link or a longer
+/// currency ending in a capital runs through a mid-line `\r`.
+pub const CACHE_VERSION: u32 = 190;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///
@@ -952,7 +954,7 @@ pub const CACHE_VERSION: u32 = 189;
 /// than in the test module so a reader of this file meets the contract next
 /// to `CACHE_VERSION`, which is the thing they came to change.
 #[cfg(test)]
-const LOADER_CACHE_VERSION_PIN: u32 = 101;
+const LOADER_CACHE_VERSION_PIN: u32 = 102;
 
 /// Magic bytes for [`ParsedLedgerPayload`] cache blobs.
 pub const MAGIC_PARSED: &[u8; 8] = b"WLPARSED";

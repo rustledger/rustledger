@@ -950,6 +950,33 @@ impl CsvImporter {
             .with_context(|| format!("Column index {index} out of bounds"))
     }
 
+    /// The cell an amount, debit or credit column (setting `key`) names on
+    /// this row. An index past the row's last cell is `COLUMN_UNREADABLE`
+    /// naming the setting, the index and the row's width: in a headerless
+    /// file that is the only place an out-of-range index shows (#3589).
+    fn amount_cell<'a>(
+        &self,
+        record: &'a csv::StringRecord,
+        key: &str,
+        spec: &ColumnSpec,
+        header_map: &HashMap<String, usize>,
+    ) -> std::result::Result<&'a str, RowDrop> {
+        if let ColumnSpec::Index(i) = spec
+            && *i >= record.len()
+        {
+            return Err(RowDrop::new(
+                ImportCode::ColumnUnreadable,
+                format!(
+                    "{key} {i} is past the last cell of this row \
+                     (it has {} cells, numbered from 0)",
+                    record.len()
+                ),
+            ));
+        }
+        self.get_column(record, spec, header_map)
+            .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))
+    }
+
     fn parse_amount(
         &self,
         record: &csv::StringRecord,
@@ -971,9 +998,7 @@ impl CsvImporter {
             // is a misconfiguration (`COLUMN_UNREADABLE`, as for a single
             // amount column), not a blank cell: reading it as 0 would hide it.
             if let Some(debit_col) = &csv_config.debit_column {
-                let debit_str = self
-                    .get_column(record, debit_col, header_map)
-                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                let debit_str = self.amount_cell(record, "debit_column", debit_col, header_map)?;
                 if !debit_str.trim().is_empty() {
                     match amount_format.parse(debit_str) {
                         Ok(val) => amount -= val, // Debits are negative
@@ -983,9 +1008,8 @@ impl CsvImporter {
             }
 
             if let Some(credit_col) = &csv_config.credit_column {
-                let credit_str = self
-                    .get_column(record, credit_col, header_map)
-                    .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+                let credit_str =
+                    self.amount_cell(record, "credit_column", credit_col, header_map)?;
                 if !credit_str.trim().is_empty() {
                     match amount_format.parse(credit_str) {
                         Ok(val) => amount += val, // Credits are positive
@@ -1014,9 +1038,7 @@ impl CsvImporter {
             RowDrop::new(ImportCode::ColumnUnreadable, "No amount column configured")
         })?;
 
-        let amount_str = self
-            .get_column(record, amount_col, header_map)
-            .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))?;
+        let amount_str = self.amount_cell(record, "amount_column", amount_col, header_map)?;
 
         // The whole chain, so the row warning names the cell and the pattern.
         amount_format.parse(amount_str).map_err(|e| {
@@ -2425,7 +2447,13 @@ not-a-date,Coffee,-5.00
         // Row should fail with a warning
         assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
         assert_eq!(result.diagnostics.len(), 1);
-        assert!(result.diagnostics[0].message.contains("out of bounds"));
+        assert!(
+            result.diagnostics[0].message.contains(
+                "amount_column 99 is past the last cell of this row (it has 3 cells, numbered from 0)"
+            ),
+            "{:?}",
+            result.diagnostics
+        );
     }
 
     #[test]

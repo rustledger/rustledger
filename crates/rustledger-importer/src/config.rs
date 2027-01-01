@@ -890,6 +890,23 @@ impl CsvConfigBuilder {
         self
     }
 
+    /// Like [`Self::secondary_date`], with the column given by zero-based
+    /// index instead of header name.
+    #[must_use]
+    pub fn secondary_date_index(
+        mut self,
+        index: usize,
+        format: impl Into<String>,
+        meta_key: impl Into<String>,
+    ) -> Self {
+        self.config.secondary_date = Some(SecondaryDate {
+            column: ColumnSpec::Index(index),
+            format: format.into(),
+            meta_key: meta_key.into(),
+        });
+        self
+    }
+
     /// Set the IANA time zone date-time cells are read and dated in (#3472);
     /// see [`CsvConfig::time_zone`].
     #[must_use]
@@ -976,6 +993,18 @@ impl CsvConfigBuilder {
     /// Set separate credit column by name.
     pub fn credit_column(mut self, name: impl Into<String>) -> Self {
         self.config.credit_column = Some(ColumnSpec::Name(name.into()));
+        self
+    }
+
+    /// Set separate debit column by zero-based index.
+    pub fn debit_column_index(mut self, index: usize) -> Self {
+        self.config.debit_column = Some(ColumnSpec::Index(index));
+        self
+    }
+
+    /// Set separate credit column by zero-based index.
+    pub fn credit_column_index(mut self, index: usize) -> Self {
+        self.config.credit_column = Some(ColumnSpec::Index(index));
         self
     }
 

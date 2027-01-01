@@ -138,6 +138,48 @@ and the pattern:
 warning: Row 3: Failed to parse amount "5.00": does not match amount_format #,##0.00 (it must cover the whole cell): ParseInvalidGroupingSep
 ```
 
+### Columns by index
+
+Every column key (`date_column`, `narration_column`, `payee_column`,
+`amount_column`, `debit_column`, `credit_column`, `currency_column`,
+`transaction_id_column` and `secondary_date_column`) takes either a header
+name (a string) or a 0-based column index (an integer), and one entry may mix
+the two. The column flags (`--date-column`, `--debit-column`, ...) do the
+same: a value that is a number is an index.
+
+A credit card file with no header row and separate debit and credit columns:
+
+```csv
+01/15/2024,COFFEE SHOP,4.50,
+01/20/2024,PAYMENT THANK YOU,,250.00
+```
+
+```toml
+[[importers]]
+name = "card"
+account = "Liabilities:CreditCard"
+currency = "USD"
+skip_header = true        # the file has no header row
+date_column = 0
+date_format = "%m/%d/%Y"
+narration_column = 1
+debit_column = 2          # money out, imported as negative
+credit_column = 3         # money in, imported as positive
+```
+
+A blank debit or credit cell counts as zero; a cell that is not a number
+rejects the row. An index past the last cell of a row rejects that row as
+`COLUMN_UNREADABLE`, naming the row; in a file with a header, a required
+column (date, amount, debit, credit, currency) past the header's last column
+fails the whole file instead.
+
+Indexes also work in a file that has a header. That helps when the header
+does not match what you would write, for example a header with a space before
+each name (`Date, Description, Debit, Credit`): leave `skip_header` out, so
+the header row is still read as a header and not imported, and give the
+columns by index. Names are matched exactly as they appear in the header,
+spaces included, so `date_column = " Description"` would also work.
+
 ### Preserving a second date column
 
 Bank statements often carry **two** dates per row — a booking/posted date and a
@@ -167,6 +209,7 @@ date_format = "%Y-%m-%d"
 secondary_date_column = "Value Date"
 # secondary_date_format = "%Y-%m-%d"   # optional, defaults to date_format
 # secondary_date_key    = "value_date" # optional, defaults to a slug of the column
+#                                      # (`secondary_date` for an index)
 ```
 
 The value is stored as a typed `date` metadatum, so it round-trips through the

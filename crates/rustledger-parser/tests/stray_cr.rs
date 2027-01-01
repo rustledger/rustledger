@@ -807,3 +807,45 @@ fn test_parse_capital_glued_to_a_date_and_a_stray_cr_keeps_the_transaction() {
         assert_eq!(per_line(&src), expected, "{src:?}");
     }
 }
+
+/// A comment glued to a tag, a link or a currency of more letters that ends
+/// in a capital runs through a mid-line `\r` (#3612), as after any other
+/// token: beancount's `;.*` takes the `\r`. It used to stop there, as after
+/// a lone capital, so `#O;\r#u` gained a tag `u` beancount never sees, and
+/// `#O;\rx` an `x` that was an error. After a lone capital the `\r` still
+/// ends beancount's invalid token (`B;c`, then `more`): two errors there.
+/// Tags and errors checked against beancount 3.2.3's parser.
+#[test]
+fn test_parse_comment_glued_to_a_capital_ending_token_runs_through_a_stray_cr() {
+    let tags = |src: &str| -> Vec<String> {
+        let result = parse(src);
+        assert_eq!(errors(&result), [], "{src:?}");
+        let [directive] = result.directives.as_slice() else {
+            panic!("{src:?}: {:?}", result.directives);
+        };
+        match &directive.value {
+            Directive::Transaction(t) => t.tags().iter().map(ToString::to_string).collect(),
+            Directive::Open(_) => Vec::new(),
+            other => panic!("{src:?}: {other:?}"),
+        }
+    };
+    for (src, expected) in [
+        ("2323-2-3##O;\r#.33\n", &["O"][..]),
+        ("2024-01-02 * #O;\r#u\n", &["O"]),
+        ("2024-01-02 * #O;\rx\n", &["O"]),
+        ("2024-01-02 * #a-O;\rx\n", &["a-O"]),
+        ("2024-01-02 * #2024-Q;\r#x\n", &["2024-Q"]),
+        ("2024-01-02 * ^O;\rx\n", &[]),
+        ("2024-01-01 open Assets:A X9B;c\rmore\n", &[]),
+    ] {
+        assert_invariants(src);
+        assert_eq!(tags(src), expected, "{src:?}");
+    }
+    for src in [
+        "2024-01-01 open Assets:A B;c\rmore\n",
+        "2024-01-02 P;c\rmore\n",
+    ] {
+        assert_invariants(src);
+        assert_eq!(per_line(src), [(1, 2)], "{src:?}");
+    }
+}

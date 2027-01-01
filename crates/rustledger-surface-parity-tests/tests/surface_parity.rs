@@ -211,14 +211,16 @@ const ALLOWED: &[Allowed] = &[
         ],
         check: &[
             (UC_DOC_MISSING_FILE, "E8001", 2),
-            (FAVA_EXAMPLE, "E8001", 78),
-            (FAVA_EXAMPLE, "E8001", 79),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
             (LIMA_FULL, "E8001", 88),
         ],
         surface: &[
             (UC_DOC_MISSING_FILE, "E8001", 2),
-            (FAVA_EXAMPLE, "E8001", 78),
-            (FAVA_EXAMPLE, "E8001", 79),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
             (LIMA_FULL, "E8001", 88),
         ],
         reason: "No disk: E8001 names the path the loader stored, resolved next to \

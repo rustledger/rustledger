@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use rustledger_core::{Amount, Directive, Inventory, NaiveDate, Position};
+use rustledger_core::{Amount, Directive, Inventory, Position};
 
 /// Threshold for parallel row evaluation. Below this, sequential is faster.
 const PARALLEL_THRESHOLD: usize = 1000;
@@ -2266,39 +2266,16 @@ impl Executor<'_> {
                 // Allow some simple functions in VALUES
                 let name = func.name.to_uppercase();
                 match name.as_str() {
+                    // The function itself, so a VALUES row and a SELECT
+                    // cannot build a date two ways (`date(0, 1, 1)` is
+                    // `NULL` in both).
                     "DATE" => {
-                        // DATE(year, month, day) or DATE('YYYY-MM-DD')
-                        if func.args.len() == 1 {
-                            let arg = self.evaluate_literal_expr(&func.args[0])?;
-                            if let Value::String(s) = arg
-                                && let Ok(date) = s.parse::<NaiveDate>()
-                            {
-                                return Ok(Value::Date(date));
-                            }
-                            Err(QueryError::Type("invalid date string".to_string()))
-                        } else if func.args.len() == 3 {
-                            let year = self.evaluate_literal_expr(&func.args[0])?;
-                            let month = self.evaluate_literal_expr(&func.args[1])?;
-                            let day = self.evaluate_literal_expr(&func.args[2])?;
-                            match (year, month, day) {
-                                (Value::Integer(y), Value::Integer(m), Value::Integer(d)) => {
-                                    if let Some(date) =
-                                        rustledger_core::naive_date(y as i32, m as u32, d as u32)
-                                    {
-                                        Ok(Value::Date(date))
-                                    } else {
-                                        Err(QueryError::Type("invalid date components".to_string()))
-                                    }
-                                }
-                                _ => Err(QueryError::Type(
-                                    "DATE() requires integer arguments".to_string(),
-                                )),
-                            }
-                        } else {
-                            Err(QueryError::Evaluation(
-                                "DATE() requires 1 or 3 arguments".to_string(),
-                            ))
-                        }
+                        let args = func
+                            .args
+                            .iter()
+                            .map(|arg| self.evaluate_literal_expr(arg))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Self::date_construct_on_values(&args)
                     }
                     _ => Err(QueryError::Evaluation(format!(
                         "function '{}' not supported in INSERT VALUES",

@@ -90,11 +90,11 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT 0)",
-        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '!', '<', '>', '=', '~', ',', ';', or end of input"), position: 8 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', '!', '<', '>', '=', '~', ',', ';', or end of input"), position: 8 })"#,
     ),
     (
         "SELECT 1 < 2)",
-        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', ',', ';', or end of input"), position: 12 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', ',', ';', or end of input"), position: 12 })"#,
     ),
     (
         "SELECT 1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (1 IN (",
@@ -106,7 +106,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT +6)",
-        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '*', '/', '%', '+', '!', '<', '>', '=', '~', ',', ';', or end of input"), position: 9 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '*', '/', '%', '+', '-', '!', '<', '>', '=', '~', ',', ';', or end of input"), position: 9 })"#,
     ),
     (
         "SELECT +abs(-2))",
@@ -150,7 +150,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT count(*1,",
-        r#"Err(ParseError { kind: SyntaxError("found ',' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '!', '<', '>', '=', '~', or ')'"), position: 15 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ',' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', '!', '<', '>', '=', '~', or ')'"), position: 15 })"#,
     ),
     (
         "SELECT count(* (1),",
@@ -218,7 +218,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT int(0`",
-        r#"Err(ParseError { kind: SyntaxError("found '`' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '!', '<', '>', '=', '~', ',', or ')'"), position: 12 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found '`' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', '!', '<', '>', '=', '~', ',', or ')'"), position: 12 })"#,
     ),
     (
         "SELECT int(0.`",
@@ -234,11 +234,11 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT max(number > 0`",
-        r#"Err(ParseError { kind: SyntaxError("found '`' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', ',', or ')'"), position: 21 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found '`' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', ',', or ')'"), position: 21 })"#,
     ),
     (
         "SELECT narration WHERE 5)",
-        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '!', '<', '>', '=', '~', ';', or end of input"), position: 24 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', '!', '<', '>', '=', '~', ';', or end of input"), position: 24 })"#,
     ),
     (
         "SELECT narration WHERE 5 NOT IN m)",
@@ -270,7 +270,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "SELECT * WHERE x = 4)",
-        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', ';', or end of input"), position: 20 })"#,
+        r#"Err(ParseError { kind: SyntaxError("found ')' expected '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', ' ', '\t', '\r', '\n', '[', '*', '/', '%', '+', '-', ';', or end of input"), position: 20 })"#,
     ),
     (
         "SELECT ++* x",

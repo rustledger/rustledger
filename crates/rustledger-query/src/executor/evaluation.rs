@@ -249,7 +249,11 @@ impl Executor<'_> {
         for (k, v) in &augmented {
             meta_obj.insert(k.to_string(), Self::meta_value_to_value(Some(v)));
         }
-        obj.insert("meta".to_string(), Value::Object(Box::new(meta_obj)));
+        // A `TableMeta`: bean-query types `entry.meta` `Metadata`, the
+        // per-type tables' `meta` type, so its cell leaves out `filename`,
+        // `lineno` and `__*` keys (`{'tk': True}`) while a subscript, `IN`
+        // and `str()` read them (#3626, as #3517 for `#transactions.meta`).
+        obj.insert("meta".to_string(), Value::TableMeta(Box::new(meta_obj)));
         // bean-query's `Transaction` structure adds `accounts`, the set of
         // the postings' accounts; without it `entry.accounts` was NULL
         // (#2702).

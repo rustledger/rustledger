@@ -191,13 +191,32 @@ impl Interval {
     /// `None` where the result, or the date the months reach, is no date
     /// (past year 9999, or a count too large for a span at all:
     /// `jiff::ToSpan` would panic on that, so the span is built fallibly).
+    ///
+    /// Before year 1 is no date either, as in Python (#3626):
+    /// `relativedelta` raises `year must be in 1..9999` on the months it
+    /// reaches, and the days on the result (`python_date`).
     #[must_use]
     pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
         let months = jiff::Span::new().try_months(self.total_months()?).ok()?;
-        let date = date.checked_add(months).ok()?;
+        let date = python_date(date.checked_add(months).ok()?)?;
         let days = jiff::Span::new().try_days(self.days).ok()?;
-        date.checked_add(days).ok()
+        python_date(date.checked_add(days).ok()?)
     }
+}
+
+/// `date` when Python's `datetime.date` can hold it, years 1 through 9999;
+/// `None` before year 1.
+///
+/// jiff's civil dates reach back to the year -9999, so date arithmetic
+/// that left Python's range at the top failed (jiff stops at 9999 too)
+/// while at the bottom it went on to `0000-12-31` and negative years,
+/// where bean-query raises `date value out of range` or `year must be in
+/// 1..9999` (#3626). Every BQL computation that makes a date from another
+/// (`date ± n`, `date ± interval`, `date_add`, `date_bin`) passes its
+/// result through this, so the two ends are refused alike.
+#[must_use]
+pub fn python_date(date: NaiveDate) -> Option<NaiveDate> {
+    (date.year() >= 1).then_some(date)
 }
 
 /// An interval's cell text, the one every text surface prints (the CLI's
@@ -327,7 +346,9 @@ pub enum Value {
     /// renderer (`MetadataRenderer` in `beanquery/sources/beancount.py`)
     /// leaves out `filename`, `lineno` and every `__*` key. Only the printed
     /// cell hides them: `meta['lineno']`, `'lineno' IN meta`, `str(meta)`
-    /// and DISTINCT read the whole dict (#3517). `#entries.meta` and the
+    /// and DISTINCT read the whole dict (#3517). The `entry` column's
+    /// `entry.meta` is the same `Metadata` type there, and so one of these
+    /// too (#3626). `#entries.meta` and the
     /// `#postings` `meta` are typed `dict` there and print every key, so
     /// they stay [`Value::Object`] / [`Value::Metadata`].
     ///

@@ -156,7 +156,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-14 | `id` of an entry or posting | O | a hash string | an integer | interactive.rs | `system_tables_are_described` | yes |
 | Q-15 | `render_commas` in `SELECT` text output | O | ignored | honored | output.rs | `render_commas_applies_to_every_column_kind` | yes |
 | Q-16 | `BALANCES` / `JOURNAL` column names | O | `SUM((position))`, `MAXWIDTH(payee, 48)` | `balance`, `payee` | #2221, §9 | `KNOWN_HEADER_DIVERGENCES` | yes |
-| Q-17 | Multi-currency inventory in CSV | O | padded per-currency slots | the inventory | #2222, §10 | none | yes |
+| Q-17 | Numbers, amounts, positions and inventories in CSV (`-f csv`) | O | padded to line up as in its text table: a number to the column's widest integer and fractional parts (`-10.125`, ` -1.5  `), an amount's or position's number likewise (` 1.500 USD`), a multi-currency inventory in per-currency slots | each value's own text, unpadded (`-10.125`, `-1.5`, `1.500 USD`, the inventory) | #2222, #3626, §10 | none | yes |
 | Q-18 | `PIVOT BY` with `ORDER BY` / `LIMIT` | F | applied before the pivot | applied to the pivoted rows | #2219, §11 | `pivot_pipeline_order_test.rs` | yes |
 | Q-19 | A NULL `PIVOT BY` value | F | `TypeError` | a column of its own, first | #2440, §11 | `a_null_spread_value_is_the_first_column` | yes |
 | Q-20 | `sum()` over a boolean | O | `TRUE`, and typed `bool`: `sum(number > 0) > 1` is `operator "greater(bool, int)" not supported` | the count, typed `int`, so it compares and adds with numbers (`sum(number > 0) + 1`, `add(bool, int)` there) | #2214, #3581, §12 | `sum_over_booleans_test.rs`, `test_function_type_resolves_as_beanquery` | yes |
@@ -185,6 +185,7 @@ listed here. Each has an open issue: #3234 (harness masks).
 | Q-43 | `count()` | O | refused: `no function matches "count()" name and argument types` | the number of rows, as `count(*)` (`4`) | #3605, #3606 | `test_count_of_nothing_counts_the_rows` | yes |
 | Q-44 | `GROUP BY` a set or list column (`tags`, `links`, `other_accounts`, `open.currencies`) | O | refused: `GROUP-BY a non-hashable type is not supported: "Column(name='tags')"` (for `open.currencies`, `"Attribute(operand=Column(name='open'), name='currencies')"`) | one group per value, in the order each is first met: tags written `#b #a` and `#a #b` are one group (`"a,b",4` in CSV), the empty set is a group of its own; a list's order counts, so `open.currencies` of `USD,EUR` and of `EUR,USD` are two groups (`['USD', 'EUR']`, `['EUR', 'USD']`), and an `open` naming none is the `NULL` group | execution.rs | `test_query_group_by_a_set_or_list_column_groups_by_its_value` | yes |
 | Q-45 | CSV line endings (`-f csv`) | O | `\r\n`, Python `csv`'s default line terminator, on every line, the header's too | `\n` | output.rs | `test_query_csv_lines_end_with_a_bare_newline` | yes |
+| Q-46 | The sign of a zero product (`number * -1` of `0.00`) | O | `-0.00`: Python's `decimal` gives a product the sign of its factors, zero or not | `0.00`: a zero is unsigned, the rule `checked_mul_python_scale` shares with the ledger parser's arithmetic (#3385). Negating a zero agrees: `-number` and `neg(number)` are `0.00` in both | #3385, #3626 | `test_negated_zero_is_unsigned_as_in_python` | yes |
 
 ### Reports
 
@@ -678,6 +679,21 @@ result, empty slots padded so currencies line up vertically. That is its
 The values agree. Reproducing the slots would mean carrying a column-alignment
 artifact into a machine-readable format, where the padding has nothing to align
 (issue #2222).
+
+The slots are one case of a wider rule: bean-query's CSV goes through the same
+renderers as its text table, so every number, amount and position column is
+padded to line up too (`SELECT number, position` over `-1.5 USD` and
+`-10.125 USD`, with its `\r\n` line endings, Q-45):
+
+```text
+bean-query   -10.125,-10.125 USD
+              -1.5  , -1.500 USD
+
+rustledger   -10.125,-10.125 USD
+             -1.5,-1.500 USD
+```
+
+rustledger writes each value's own text, for the same reason (issue #3626).
 
 ### 11. PIVOT BY, ORDER BY and LIMIT
 

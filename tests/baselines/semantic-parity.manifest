@@ -414,8 +414,8 @@ compat	bcf05ee4ae41	match	tests/compatibility/files/double-entry-generator/examp
 compat	975aaf485c5f	match	tests/compatibility/files/double-entry-generator/example_td_example-td-output.beancount
 compat	10d996866733	match	tests/compatibility/files/double-entry-generator/example_wechat_example-wechat-output.beancount
 compat	fe048f4de4d3	crash	tests/compatibility/files/fava-budget-freedom/example.beancount
-compat	4b38b543d3be	match	tests/compatibility/files/fava-dashboards/example_example.beancount
-compat	cfff482cc9c8	match	tests/compatibility/files/fava-dashboards/example_multiple-files-example_example.beancount
+compat	373e655ba860	match	tests/compatibility/files/fava-dashboards/example_example.beancount
+compat	5722273bf0f1	match	tests/compatibility/files/fava-dashboards/example_multiple-files-example_example.beancount
 compat	fa7440b2b19d	match	tests/compatibility/files/fava-dashboards/example_portfolio.beancount
 compat	66900bc1f9ef	match	tests/compatibility/files/fava-dashboards/frontend_tests_dashboards__testdata.beancount
 compat	3c2cdfa6b33d	match	tests/compatibility/files/fava-dashboards/frontend_tests_dashboards_features.beancount
@@ -455,7 +455,7 @@ compat	554c53091079	deviation:currency-group-posting-order	tests/compatibility/f
 compat	c1b74c27dfdc	match	tests/compatibility/files/fava/tests_data_import.beancount
 compat	bc52cd9ba381	deviation:currency-group-posting-order	tests/compatibility/files/fava/tests_data_long-example.beancount
 compat	3dae8729c40c	match	tests/compatibility/files/fava/tests_data_off-by-one.beancount
-compat	21499f28b888	match	tests/compatibility/files/fava/tests_data_query-example.beancount
+compat	686d0051f157	match	tests/compatibility/files/fava/tests_data_query-example.beancount
 compat	411b9aca35f3	match	tests/compatibility/files/gnucash-to-beancount/data_sample-west.beancount
 compat	aa5406e1825c	match	tests/compatibility/files/gnucash-to-beancount/data_sample.beancount
 compat	7e72b5313683	match	tests/compatibility/files/henriquebastos-gnucash/data_sample.beancount

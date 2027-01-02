@@ -1759,7 +1759,7 @@ describe('editor tools with file_path', () => {
     // Open is in the (unresolved) include, so it's reported as missing...
     expect(text).toContain('No `open` directive found');
     // ...and only the single in-file posting is counted.
-    expect(text).toContain('Used in:** 1 postings');
+    expect(text).toContain('Used in:** 1 posting"');
   });
 
   it('source overrides file_path contents while file_path still anchors includes', () => {

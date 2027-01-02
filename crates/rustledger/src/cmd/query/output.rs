@@ -114,6 +114,9 @@ fn write_csv<W: Write>(
     // per-row allocations. A running `balance` renders every lot held on
     // every row, so this is the query's output loop.
     let mut renderer = CellRenderer::new(ctx, numberify);
+    let objects: Vec<bool> = (0..result.columns.len())
+        .map(|i| result.column_type(i) == Some("object"))
+        .collect();
     let mut cell = String::new();
     let mut line = String::new();
     for row in &result.rows {
@@ -140,6 +143,10 @@ fn write_csv<W: Write>(
                         cell.push_str(s);
                     }
                 }
+                // A metadata column (static type `object`) shows each value
+                // as Python's `str()` does, as bean-query's CSV does: `True`,
+                // not a `bool` column's `TRUE` (#3622).
+                _ if objects.get(i) == Some(&true) => renderer.push_object(value, &mut cell),
                 _ => renderer.push(value, &mut cell),
             }
             push_escaped_csv(&cell, &mut line);
@@ -408,6 +415,26 @@ impl<'c, 'k> CellRenderer<'c, 'k> {
         match value {
             Value::Boolean(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
             other => self.push_nested(other, out),
+        }
+    }
+
+    /// Append a cell of a column of static type `object` (a metadata value:
+    /// `meta('x')`, `entry_meta('x')`, `any_meta('x')`), as bean-query's
+    /// `ObjectRenderer` shows it, Python's `str()` of the value: a boolean
+    /// is `True` / `False`, where a `bool` column's is `TRUE` / `FALSE`
+    /// ([`Self::push`]), and an amount's number is as written, not
+    /// quantized to its currency's display precision, as
+    /// `Amount.__str__` formats it with a fresh display context (#3622).
+    /// Anything else as [`Self::push`] shows it.
+    pub(super) fn push_object(&mut self, value: &'k Value, out: &mut String) {
+        match value {
+            Value::Boolean(b) => out.push_str(if *b { "True" } else { "False" }),
+            Value::Amount(a) if !self.numberify => {
+                out.push_str(&self.ctx.format_default(a.number));
+                out.push(' ');
+                out.push_str(&a.currency);
+            }
+            other => self.push(other, out),
         }
     }
 

@@ -18,7 +18,7 @@ import {
   formatValidation,
   fatalErrors,
   queryResponse,
-  collectLedgerFiles,
+  diskLedgerHost,
   withIncludedContext,
 } from "./helpers.js";
 import { getBqlTablesDocs } from "./resources.js";
@@ -819,14 +819,11 @@ function handleValidateFile(args: ToolArguments | undefined): ToolResponse {
     // — crucially — per-file error locations come from one implementation
     // instead of a TypeScript re-creation of them.
     //
-    // An include that exists but cannot be read (a directory, no permission)
-    // makes `collectLedgerFiles` throw, so this reports that one error and not
-    // the ledger's other diagnostics. Deliberate: the map handed to the wasm
-    // can only hold a file or leave it out, and left out the loader would
-    // call it MISSING, a different and wrong diagnosis (#2861). Fix the
-    // unreadable include and the full validation runs.
-    const { files, entry } = collectLedgerFiles(absolutePath);
-    const result = rustledger.validateMultiFile(files, entry);
+    // The host reads each file as the loader reaches it, and answers whether
+    // a `document` directive's file exists (#3621), which a file map of the
+    // ledger's own files could not: every `document` was E8001 there.
+    const { host, entry } = diskLedgerHost(absolutePath);
+    const result = rustledger.validateWithHost(host, entry);
     return textResponse(formatValidation(result, absolutePath));
   } catch (error) {
     return errorResponse(
@@ -842,12 +839,12 @@ function handleQueryFile(args: ToolArguments | undefined): ToolResponse {
   try {
     const absolutePath = path.resolve(args!.file_path!);
     // Same as `validate_file`: the loader resolves the includes, not us.
-    const { files, entry } = collectLedgerFiles(absolutePath);
-    // `queryMultiFile` decides whether the ledger could be queried, with the
+    const { host, entry } = diskLedgerHost(absolutePath);
+    // `queryWithHost` decides whether the ledger could be queried, with the
     // rule `rledger query` uses; anything else it reports, such as a failing
     // balance assertion, is a diagnostic shown beside the rows: a ledger with
     // one must still answer (#2823). See `queryResponse`.
-    return queryResponse(rustledger.queryMultiFile(files, entry, args!.query!));
+    return queryResponse(rustledger.queryWithHost(host, entry, args!.query!));
   } catch (error) {
     return errorResponse(
       `Error: ${error instanceof Error ? error.message : String(error)}`

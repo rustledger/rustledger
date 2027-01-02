@@ -524,8 +524,9 @@ macro_rules! wasm_importer_main {
 /// Generate the WASM directive-plugin entry points from a single
 /// user `process` function.
 ///
-/// The directive-plugin ABI is simpler than the importer ABI: just
-/// two exports (`alloc` + `process`), one user fn signature
+/// The directive-plugin ABI is simpler than the importer ABI: three
+/// exports (`alloc`, `process` and `__rustledger_abi_version`, all
+/// emitted by this macro), one user fn signature
 /// (`fn(PluginInput) -> PluginOutput`), and no separate `metadata` /
 /// `identify` / enrichment paths. Host loader: `rustledger-plugin`'s
 /// `Plugin::load`.

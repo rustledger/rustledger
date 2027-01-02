@@ -58,8 +58,8 @@ user-login = "epage"
 user-name = "Ed Page"
 
 [[publisher.anyhow]]
-version = "1.0.105"
-when = "2026-11-23"
+version = "1.0.106"
+when = "2027-01-01"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -72,8 +72,8 @@ user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
 
 [[publisher.async-trait]]
-version = "0.1.95"
-when = "2026-12-26"
+version = "0.1.96"
+when = "2027-01-01"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
@@ -775,15 +775,15 @@ user-login = "BurntSushi"
 user-name = "Andrew Gallant"
 
 [[publisher.thiserror]]
-version = "2.0.29"
-when = "2026-12-31"
+version = "2.0.31"
+when = "2027-01-01"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.thiserror-impl]]
-version = "2.0.29"
-when = "2026-12-31"
+version = "2.0.31"
+when = "2027-01-01"
 user-id = 3618
 user-login = "dtolnay"
 user-name = "David Tolnay"

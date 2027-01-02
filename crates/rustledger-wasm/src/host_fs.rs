@@ -15,7 +15,7 @@
 //! a symlinked include counted twice, a symlinked entry point resolved against
 //! the wrong directory. None of those are beancount questions.
 //!
-//! With this, the host supplies `readFile`, `glob` and `realpath` — primitives
+//! With this, the host supplies `readFile`, `glob`, `realpath` and `exists` — primitives
 //! that encode nothing about beancount — and include semantics have one
 //! implementation, the same one `rledger check` runs (#2101).
 //!
@@ -58,6 +58,11 @@ struct HostCallbacks {
     /// returns, so a host that answers with a real path gets a file reached
     /// two ways loaded once, for free.
     realpath: Option<js_sys::Function>,
+    /// `(path: string) => boolean` — optional. Whether a file exists, asked
+    /// of each `document` directive's file (#3621). Without it, a file exists
+    /// when `readFile` returns its contents, which reads a whole statement
+    /// PDF to answer a yes-or-no question.
+    exists: Option<js_sys::Function>,
 }
 
 thread_local! {
@@ -70,12 +75,12 @@ thread_local! {
 pub struct HostScope;
 
 impl HostScope {
-    /// Reads `readFile`, `glob` and `realpath` off a JS object and installs
-    /// them.
+    /// Reads `readFile`, `glob`, `realpath` and `exists` off a JS object and
+    /// installs them.
     ///
     /// # Errors
     ///
-    /// When `readFile` is absent or is not callable. The other two are
+    /// When `readFile` is absent or is not callable. The others are
     /// optional; the loader degrades the way a backend without them does.
     pub fn install(host: &JsValue) -> Result<Self, String> {
         // Refuse rather than clobber. An inner scope would overwrite the outer
@@ -97,6 +102,7 @@ impl HostScope {
             .ok_or_else(|| "host must provide a `readFile(path) => string | null`".to_string())?;
         let glob = js_fn(host, "glob")?;
         let realpath = js_fn(host, "realpath")?;
+        let exists = js_fn(host, "exists")?;
 
         HOST.with(|h| {
             *h.borrow_mut() = Some(HostCallbacks {
@@ -104,6 +110,7 @@ impl HostScope {
                 read_file,
                 glob,
                 realpath,
+                exists,
             });
         });
         Ok(Self)
@@ -181,7 +188,19 @@ impl FileSystem for HostFs {
     }
 
     fn exists(&self, path: &Path) -> bool {
-        self.read(path).is_ok()
+        // Same reason as `read`: the borrow must not span the JS call.
+        let pair = HOST.with(|h| {
+            h.borrow()
+                .as_ref()
+                .and_then(|host| host.exists.clone().map(|f| (f, host.receiver.clone())))
+        });
+        match pair {
+            // A throw is "no": the host could not say the file is there.
+            Some((f, receiver)) => {
+                Self::call1(&f, &receiver, &path.display().to_string()).is_ok_and(|v| v.is_truthy())
+            }
+            None => self.read(path).is_ok(),
+        }
     }
 
     fn dir_exists(&self, _path: &Path) -> bool {

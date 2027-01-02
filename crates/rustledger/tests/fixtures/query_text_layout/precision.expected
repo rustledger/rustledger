@@ -437,6 +437,82 @@ LONGCURRENCY
 USD         
 ZZ          
 ### QUERY: SELECT * FROM #prices
+### QUERY: SELECT date, entry_meta('nn') AS n ORDER BY date, account, currency, number
+   date     n
+----------  -
+2020-01-01   
+2020-01-01   
+2020-01-01   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-02   
+2020-01-03   
+2020-01-03   
+### QUERY: SELECT meta('pm'), any_meta('nn'), entry_meta('lineno') AS l, account ORDER BY date, account, currency, number
+m  a  l   account 
+-  -  --  --------
+      11  Assets:A
+      11  Assets:A
+      11  Income:X
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Assets:B
+      15  Income:X
+      15  Income:X
+      15  Income:X
+      15  Income:X
+      15  Income:X
+      27  Assets:A
+      27  Income:X
+### QUERY: SELECT n, d FROM (SELECT entry_meta('nn') AS n, date AS d) ORDER BY d
+n      d     
+-  ----------
+   2020-01-01
+   2020-01-01
+   2020-01-01
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-02
+   2020-01-03
+   2020-01-03
+### QUERY: SELECT account, convert(sum(position), 'USD') AS c, sum(position) AS s GROUP BY account ORDER BY account
+account                                    c                                                                                                                                        s                                                                                                      
+--------  -------------------------------------------------------------------  ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:A           1.496 USD                                                            1.496 USD                                                                                                                                                                                          
+Assets:B   1 AA   0.000001 BTC   5 HOOL   123456789.120 USD  -1 ZZ              1 AA   0.000001 BTC   2 HOOL { 4.00  EUR}   1 HOOL { 3.500 USD}   1 HOOL { 2.000 USD}   1 HOOL { 1.000 USD}   7 LONGCURRENCY { 2.25 EUR}  -7 LONGCURRENCY { 2.25 EUR}   123456789.120 USD  -1 ZZ           
+Income:X  -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ           -1 AA  -0.000001 BTC  -8.00 EUR  -123456797.120 USD   1 ZZ                                                                                                                                                  
+### QUERY: SELECT convert(sum(position), 'USD') AS c WHERE account = 'Assets:Empty' GROUP BY account
 ### QUERY: BALANCES
 account                                                                                                 SUM((position))                                                                                               
 --------  ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

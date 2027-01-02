@@ -175,6 +175,34 @@ curr
 EUR 
 HOOL
 ### QUERY: SELECT * FROM #prices
+### QUERY: SELECT date, entry_meta('nn') AS n ORDER BY date, account, currency, number
+   date     n
+----------  -
+2024-01-02   
+2024-01-02   
+2024-01-03   
+2024-01-03   
+### QUERY: SELECT meta('pm'), any_meta('nn'), entry_meta('lineno') AS l, account ORDER BY date, account, currency, number
+m  a  l      account    
+-  -  --  --------------
+      12  Assets:Cash   
+      12  Equity:Opening
+      16  Assets:Cash   
+      16  Assets:Stock  
+### QUERY: SELECT n, d FROM (SELECT entry_meta('nn') AS n, date AS d) ORDER BY d
+n      d     
+-  ----------
+   2024-01-02
+   2024-01-02
+   2024-01-03
+   2024-01-03
+### QUERY: SELECT account, convert(sum(position), 'USD') AS c, sum(position) AS s GROUP BY account ORDER BY account
+   account                 c                                           s                               
+--------------  -----------------------  --------------------------------------------------------------
+Assets:Cash       6776.31 EUR              6776.31 EUR                                                 
+Assets:Stock                    11 HOOL                  11 HOOL { 78.1500000000000000000000000000 USD}
+Equity:Opening  -10000.00 EUR            -10000.00 EUR                                                 
+### QUERY: SELECT convert(sum(position), 'USD') AS c WHERE account = 'Assets:Empty' GROUP BY account
 ### QUERY: BALANCES
    account                             SUM((position))                        
 --------------  --------------------------------------------------------------

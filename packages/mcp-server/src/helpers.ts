@@ -309,6 +309,67 @@ export function collectLedgerFiles(entryPath: string): {
   return { files, entry: key(absoluteEntry) };
 }
 
+/** The host object the wasm `validateWithHost` / `queryWithHost` take. */
+export interface LedgerHost {
+  readFile(path: string): string | null;
+  glob(pattern: string): string[];
+  realpath(path: string): string;
+  exists(path: string): boolean;
+}
+
+/**
+ * A ledger on disk as a host for `validateWithHost` / `queryWithHost`: the
+ * entry point's key, and the host that reads its files as the loader asks for
+ * them, keyed relative to the entry point's real directory, as
+ * `collectLedgerFiles` keys them (so errors name the same files).
+ *
+ * Unlike a file map, the host can answer for a file the ledger does not
+ * include: a `document` directive's file is looked for through `exists`
+ * (#3621). With the map, a statement on disk was missing from it, so every
+ * `document` was E8001 where `rledger check` finds the file.
+ *
+ * Primitives only, as the host contract intends (#2101): the loader walks the
+ * includes, expands globs (checking each match by its own rule) and collapses
+ * a file reached twice by the real path `realpath` answers.
+ */
+export function diskLedgerHost(entryPath: string): { host: LedgerHost; entry: string } {
+  const linkedEntry = path.resolve(entryPath);
+  let absoluteEntry: string;
+  try {
+    absoluteEntry = fs.realpathSync(linkedEntry);
+  } catch {
+    absoluteEntry = linkedEntry;
+  }
+  const rootDir = path.dirname(absoluteEntry);
+  const onDisk = (p: string): string => path.resolve(rootDir, p);
+  const key = (abs: string): string => path.relative(rootDir, abs).split(path.sep).join("/");
+  const host: LedgerHost = {
+    readFile(p) {
+      try {
+        return fs.readFileSync(onDisk(p), "utf-8");
+      } catch (error) {
+        // Missing is `null`; anything else (`EISDIR`, `EACCES`) is thrown with
+        // its `code`, which the loader reports as a file it could not read,
+        // not a missing one (#2861).
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    },
+    glob(pattern) {
+      return fs
+        .globSync(pattern, { cwd: rootDir })
+        .map((m) => (path.isAbsolute(pattern) ? m : m.split(path.sep).join("/")));
+    },
+    realpath(p) {
+      return key(fs.realpathSync(onDisk(p)));
+    },
+    exists(p) {
+      return fs.existsSync(onDisk(p));
+    },
+  };
+  return { host, entry: key(absoluteEntry) };
+}
+
 /*
  * `loadWithIncludes` / `loadFileRecursive` used to live here: they
  * concatenated a ledger's included files into one string for validation and

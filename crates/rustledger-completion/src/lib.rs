@@ -23,6 +23,27 @@
 /// `rustledger_core::AccountTypes`, which honors the `name_*` renames.
 pub const ACCOUNT_TYPES: &[&str] = &rustledger_core::ACCOUNT_TYPES;
 
+/// Format a count with a noun, pluralizing with a trailing `s` unless the count
+/// is exactly 1 (so hover/code-lens show "1 posting", not "1 postings").
+///
+/// The one copy of the editor surfaces' count wording: the LSP's hover and
+/// code lenses and the WASM editor's hover both call it. Only handles regular
+/// `+s` plurals, which is all those surfaces need (transaction, posting,
+/// amount).
+///
+/// ```
+/// assert_eq!(rustledger_completion::count_noun(1, "posting"), "1 posting");
+/// assert_eq!(rustledger_completion::count_noun(3, "amount"), "3 amounts");
+/// ```
+#[must_use]
+pub fn count_noun(count: usize, singular: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {singular}s")
+    }
+}
+
 /// Standard Beancount directives.
 pub const DIRECTIVES: &[&str] = &[
     "open",
@@ -623,6 +644,15 @@ pub fn link_candidates(links: &[String]) -> Vec<CompletionCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_count_noun_pluralization() {
+        assert_eq!(count_noun(0, "posting"), "0 postings");
+        assert_eq!(count_noun(1, "posting"), "1 posting");
+        assert_eq!(count_noun(2, "posting"), "2 postings");
+        assert_eq!(count_noun(1, "transaction"), "1 transaction");
+        assert_eq!(count_noun(3, "amount"), "3 amounts");
+    }
 
     /// Classify the context at the end of `before` (the whole string is
     /// treated as the text before the cursor).

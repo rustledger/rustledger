@@ -480,7 +480,11 @@ impl Executor<'_> {
             }
             let diff = i64::from(source.since(origin).unwrap_or_default().get_days());
             let bin = diff.div_euclid(count) * count;
-            return add_days(origin, bin).map(Value::Date);
+            // Its own error, not `DATE_ADD`'s, for a bin outside years
+            // 1 through 9999.
+            return add_days(origin, bin)
+                .map(Value::Date)
+                .map_err(|_| out_of_range());
         }
         if stride.days() == 0 {
             let months = stride.total_months().ok_or_else(out_of_range)?;
@@ -693,7 +697,9 @@ fn month_stride_bin(stride: i64, source: NaiveDate, origin: NaiveDate) -> Option
     };
     let year = i32::try_from(month.div_euclid(12)).ok()?;
     let month = u32::try_from(month.rem_euclid(12) + 1).ok()?;
+    // Before year 1 as past 9999 (`python_date`, #3626).
     rustledger_core::naive_date(year, month, u32::try_from(day).ok()?)
+        .and_then(crate::executor::types::python_date)
 }
 
 /// bean-query's `interval(str)` pattern, with the units its code takes.
@@ -762,11 +768,15 @@ fn add_days(date: NaiveDate, days: i64) -> Result<NaiveDate, QueryError> {
     let span = jiff::Span::new()
         .try_days(days)
         .map_err(|_| QueryError::Evaluation(format!("DATE_ADD: day offset {days} out of range")))?;
-    date.checked_add(span).map_err(|_| {
-        QueryError::Evaluation(format!(
-            "DATE_ADD: resulting date out of range (adding {days} days)"
-        ))
-    })
+    // Before year 1 as past 9999 (`python_date`, #3626).
+    date.checked_add(span)
+        .ok()
+        .and_then(crate::executor::types::python_date)
+        .ok_or_else(|| {
+            QueryError::Evaluation(format!(
+                "DATE_ADD: resulting date out of range (adding {days} days)"
+            ))
+        })
 }
 
 #[cfg(test)]

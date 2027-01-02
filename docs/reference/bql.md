@@ -518,7 +518,9 @@ row with no payee reads as a blank rather than failing the query:
 `getitem(x, NULL, default)` is the default for a non-`NULL` `x` (a `NULL` `x`
 gives `NULL`). `empty(NULL)` and `convert(NULL, 'USD')` are `NULL` too: a missing
 inventory is not known to be empty, and a missing amount is not zero (an
-*empty* inventory is still empty, and still converts to `0 USD`). An aggregate
+*empty* inventory is still empty, and converts to an empty inventory, as in
+bean-query: `convert` of an inventory is always an inventory, even one holding
+a single position in the target currency). An aggregate
 over no rows is `NULL`, so `convert(sum(position), 'USD')` with no matching row
 is `NULL`, as `value(sum(position))` is. The
 exceptions: `coalesce` exists to look at `NULL`; `joinstr` of several values

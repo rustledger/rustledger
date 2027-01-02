@@ -1,0 +1,27 @@
+; A ledger that loads this example plugin. Build the plugin first:
+;   cargo build --target wasm32-unknown-unknown --release
+; then: rledger check example.beancount
+;
+; Expected: a "Large transaction" warning for each posting over the
+; threshold, an "Expense transaction without category tag" warning for the
+; untagged expense, and every transaction tagged #processed
+; (rledger query example.beancount "SELECT narration, tags").
+; Checked in CI (the Regression Tests job, scripts/test-regressions.sh):
+; ASSERT: no_errors
+; ASSERT: check_stdout contains "Large transaction: 5000.00 USD in Expenses:Shopping (threshold: 1000)"
+; ASSERT: check_stdout contains "Expense transaction without category tag: Morning coffee"
+; ASSERT: check_stdout !contains "without category tag: Big purchase"
+; ASSERT: query "SELECT narration WHERE 'processed' IN tags" row_count == 4
+plugin "target/wasm32-unknown-unknown/release/example_plugin.wasm" "threshold=1000"
+
+2024-01-01 open Assets:Bank USD
+2024-01-01 open Expenses:Shopping USD
+2024-01-01 open Expenses:Food USD
+
+2024-01-15 * "Store" "Big purchase" #business
+  Expenses:Shopping  5000.00 USD
+  Assets:Bank       -5000.00 USD
+
+2024-01-16 * "Coffee Shop" "Morning coffee"
+  Expenses:Food  5.00 USD
+  Assets:Bank   -5.00 USD

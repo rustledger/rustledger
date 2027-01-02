@@ -2578,14 +2578,7 @@ fn dispatch_plugins(
                     plugin_options.use_total_cost_lot_matching,
                 )?;
             }
-            // A runtime that cannot load or run the plugin (a WASM module
-            // with no ABI export, a trap) is reported at the `plugin` line
-            // that named it, not at no location (#3624).
-            Err(e) => errors.push(at_declaration(
-                run_error_to_ledger(&e).with_plugin_failure(),
-                invocation.declaration,
-                source_map,
-            )),
+            Err(e) => errors.push(run_error_to_ledger(&e).with_plugin_failure()),
         }
     }
 
@@ -2633,24 +2626,10 @@ fn rejected_configuration(plugin: &Plugin) -> Option<String> {
 /// A plugin failure reported at the plugin's declaration.
 #[cfg(feature = "plugins")]
 fn declaration_error(plugin: &Plugin, source_map: &SourceMap, message: String) -> LedgerError {
-    let error = LedgerError::error("PLUGIN", message)
+    let mut error = LedgerError::error("PLUGIN", message)
         .with_phase("plugin")
         .with_plugin_failure();
-    at_declaration(error, Some(plugin), source_map)
-}
-
-/// `error`, located at `declaration`'s `plugin` line when there is one (a
-/// plugin the ledger declared, not one a load option such as `--auto`
-/// added).
-#[cfg(feature = "plugins")]
-fn at_declaration(
-    mut error: LedgerError,
-    declaration: Option<&Plugin>,
-    source_map: &SourceMap,
-) -> LedgerError {
-    if let Some(plugin) = declaration
-        && let Ok(file_id) = u16::try_from(plugin.file_id)
-    {
+    if let Ok(file_id) = u16::try_from(plugin.file_id) {
         let span = plugin.span;
         error = error.with_source_span((span.start(), span.end()), file_id);
         error.location = source_map.locate(file_id, span.start());

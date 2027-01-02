@@ -922,7 +922,10 @@ use crate::types::{Error, LedgerOptions};
 /// archived as `MetaValue::Number`, where it was `MetaValue::Int`.
 /// v190: loader v102 (#3612): a comment glued to a tag, a link or a longer
 /// currency ending in a capital runs through a mid-line `\r`.
-pub const CACHE_VERSION: u32 = 190;
+/// v191: loader unchanged; a `Ledger`'s errors and booked directives move
+/// (#3623): an elided posting beside a rounded product whose residual
+/// beancount's arithmetic also finds zero is solved, where v184 refused it.
+pub const CACHE_VERSION: u32 = 191;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

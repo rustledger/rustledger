@@ -214,6 +214,11 @@ const ALLOWED: &[Allowed] = &[
             (LIMA_METADATA_OTHER, "E8001", 22),
             (LIMA_ENTRY_DOCUMENT, "E8001", 1),
             (SYNTAX_EDGE_CASES, "E8001", 298),
+            (LIMA_C_DOC_LINKS, "E8001", 1),
+            (LIMA_C_DOC_NO_TAGS_LINKS, "E8001", 1),
+            (LIMA_C_DOC_TAGS, "E8001", 2),
+            (LIMA_C_GRAMMAR_DOCUMENT, "E8001", 2),
+            (LIMA_C_METADATA_OTHER, "E8001", 22),
         ],
         surface: &[],
         reason: "No filesystem: a WASM source string comes with no file to resolve a \
@@ -451,6 +456,16 @@ const LIMA_INCLUDES_INCLUDED: &str =
 const LIMA_OPTIONS: &str = "tests/compatibility/files/parser-lima/examples_data_options.beancount";
 // relative `document` paths to files that do not exist,
 const LIMA_FULL: &str = "tests/compatibility/files/parser-lima/examples_data_full.beancount";
+// parser-lima's copies of the lima-tests `document` fixtures above.
+const LIMA_C_DOC_LINKS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentLinks.beancount";
+const LIMA_C_DOC_NO_TAGS_LINKS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentNoTagsLinks.beancount";
+const LIMA_C_DOC_TAGS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentTags.beancount";
+const LIMA_C_GRAMMAR_DOCUMENT: &str = "tests/compatibility/files/parser-lima/test-cases_LexerAndParserErrors.GrammarExceptionsDocument.beancount";
+const LIMA_C_METADATA_OTHER: &str =
+    "tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataOther.beancount";
 const FAVA_EXAMPLE: &str = "tests/compatibility/files/fava/tests_data_example.beancount";
 // and includes of an absolute path or of a file above the ledger's directory.
 const LIMA_INCLUDE_ABSOLUTE: &str =

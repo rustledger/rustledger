@@ -50,5 +50,11 @@
     "ffi/validate/simple": 826447779,
     "ffi/format/simple": 1323321798
   },
-  "wasmtime": "51.0.1"
+  "wasmtime": "51.0.1",
+  "excluded": {
+    "query/arith/native": "added after v0.25.0 (#3625); pinned at the next re-pin",
+    "query/functions/native": "added after v0.25.0 (#3625); pinned at the next re-pin",
+    "report/holdings/native": "added after v0.25.0 (#3625); pinned at the next re-pin",
+    "report/holdings/investment": "added after v0.25.0 (#3625); pinned at the next re-pin"
+  }
 }

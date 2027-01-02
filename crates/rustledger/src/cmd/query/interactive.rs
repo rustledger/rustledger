@@ -234,7 +234,7 @@ fn handle_dot_command(
     directives: &[Spanned<Directive>],
 ) -> bool {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
-    let command = parts.first().map(|s| s.to_lowercase()).unwrap_or_default();
+    let command = parts.first().map_or_default(|s| s.to_lowercase());
     let args: Vec<&str> = parts.into_iter().skip(1).collect();
 
     match command.as_str() {

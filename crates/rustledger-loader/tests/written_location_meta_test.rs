@@ -26,8 +26,7 @@ fn located_errors(source: &str) -> Vec<(String, String, usize)> {
             let file = location
                 .file
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().into_owned());
             (e.code.clone(), file, location.line)
         })
         .collect()

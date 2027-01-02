@@ -657,14 +657,12 @@ mod tests {
                         cost: None,
                         price: None,
                         flag: None,
-                        metadata: effective
-                            .map(|d| {
-                                vec![(
-                                    "effective_date".to_string(),
-                                    MetaValueData::Date(d.to_string()),
-                                )]
-                            })
-                            .unwrap_or_default(),
+                        metadata: effective.map_or_default(|d| {
+                            vec![(
+                                "effective_date".to_string(),
+                                MetaValueData::Date(d.to_string()),
+                            )]
+                        }),
                         span: None,
                     })
                     .collect(),

@@ -498,8 +498,7 @@ fn upstream_checks_table_lists_every_upstream_check() {
     let version = Command::new(&python)
         .args(["-I", "-c", "import beancount; print(beancount.__version__)"])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let table: BTreeSet<String> = rows()
         .into_iter()
         .map(|r| r.id)

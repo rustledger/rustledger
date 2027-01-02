@@ -457,7 +457,8 @@ fn rledger_and_bean_price_resolve_same_attempts_source_specs() {
 // and runnable — otherwise removing beanprice from the flake (or from the CI
 // job's pip install) would silently turn every harness test into a no-op.
 //
-// It is required inside `nix develop` (the dev shell ships it) and wherever
+// It is required inside the default `nix develop` shell (which ships it, and
+// marks itself with `RLEDGER_DEV_SHELL`) and wherever
 // `RLEDGER_REQUIRE_BEAN_PRICE` is set (the `python-gated-cargo-tests` CI job,
 // which pip-installs beanprice). Anywhere else the test skips with the
 // `skipping bean-price compat` marker that job greps for, so a skip there
@@ -465,12 +466,15 @@ fn rledger_and_bean_price_resolve_same_attempts_source_specs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn bean_price_must_be_on_path_in_dev_shell() {
-    let in_dev_shell = std::env::var_os("IN_NIX_SHELL").is_some();
+    // Not `IN_NIX_SHELL`: every nix shell sets that, including the minimal
+    // `nix develop .#msrv`, which has no compat tooling (the flake's
+    // `RLEDGER_DEV_SHELL` comment says why).
+    let in_dev_shell = std::env::var_os("RLEDGER_DEV_SHELL").is_some();
     let required = std::env::var_os("RLEDGER_REQUIRE_BEAN_PRICE").is_some();
     if !in_dev_shell && !required {
         eprintln!(
-            "skipping bean-price compat (PATH guard): neither inside `nix develop` \
-             nor RLEDGER_REQUIRE_BEAN_PRICE set"
+            "skipping bean-price compat (PATH guard): neither inside the default \
+             `nix develop` shell nor RLEDGER_REQUIRE_BEAN_PRICE set"
         );
         return;
     }

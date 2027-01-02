@@ -281,7 +281,14 @@ fn read_val(ctx: impl AsContext<Data = Host>, v: &Val) -> Result<Jv> {
         Val::ExternRef(None) => Ok(None),
         Val::ExternRef(Some(r)) => {
             let ctx = ctx.as_context();
-            let data = r.data(&ctx)?.context("externref without host data")?;
+            // Since wasmtime 52 a `Val`'s GC reference is a `MaybeRooted`.
+            // Reading host data needs no root, so read through the unrooted
+            // view (valid until the GC heap next changes, which it cannot
+            // while `ctx` borrows the store).
+            let data = r
+                .to_unrooted(&ctx)?
+                .data(&ctx)?
+                .context("externref without host data")?;
             Ok(Some(
                 data.downcast_ref::<Js>()
                     .context("externref of another type")?
@@ -295,7 +302,7 @@ fn read_val(ctx: impl AsContext<Data = Host>, v: &Val) -> Result<Jv> {
 fn make_val(ctx: impl AsContextMut<Data = Host>, v: Jv) -> Result<Val> {
     Ok(Val::ExternRef(match v {
         None => None,
-        Some(js) => Some(ExternRef::new(ctx, js)?),
+        Some(js) => Some(ExternRef::new(ctx, js)?.into()),
     }))
 }
 

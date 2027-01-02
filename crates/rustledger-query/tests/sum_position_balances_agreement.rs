@@ -276,7 +276,7 @@ proptest! {
                     REALIZED_AVERAGE.fetch_add(1, Ordering::Relaxed);
                 }
                 let want = lots(balance);
-                let got = sums.get(account).map(lots).unwrap_or_default();
+                let got = sums.get(account).map_or_default(lots);
                 prop_assert_eq!(
                     &got, &want,
                     "{} ({}){}\n{}", account, if average { "AVERAGE" } else { "lot" }, filter, text

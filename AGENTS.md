@@ -622,7 +622,7 @@ stack). The pin lives in **one** CI place, `rust-toolchain.toml`: every
 workflow installs Rust with the in-repo composite action
 `.github/actions/rust-toolchain`, which with no `toolchain:` input installs
 the channel that file names. Only jobs that deliberately run something else
-pass `toolchain:` (the MSRV job, `"1.97"` in `quality.yml`; the nightly
+pass `toolchain:` (the MSRV job, `"1.98"` in `quality.yml`; the nightly
 miri and fuzz jobs), and the action exports `RUSTUP_TOOLCHAIN` for them so
 it beats the file. Never add `toolchain: <stable version>` to a workflow:
 a second copy of the version is what once let the two drift apart and

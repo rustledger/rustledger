@@ -115,18 +115,15 @@ fn booked_lot(txn: &Transaction) -> (Option<NaiveDate>, Option<String>) {
 
 /// The account's lots as `(units, per-unit cost, date)`, in slot order.
 fn lots(engine: &BookingEngine) -> Vec<(Decimal, Decimal, Option<NaiveDate>)> {
-    engine
-        .inventory(&LOTS.into())
-        .map(|inv| {
-            inv.positions()
-                .filter(|p| !p.is_empty())
-                .map(|p| {
-                    let cost = p.cost.as_ref().expect("held at cost");
-                    (p.units.number, cost.number, cost.date)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    engine.inventory(&LOTS.into()).map_or_default(|inv| {
+        inv.positions()
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let cost = p.cost.as_ref().expect("held at cost");
+                (p.units.number, cost.number, cost.date)
+            })
+            .collect()
+    })
 }
 
 fn inventory_error(err: &BookingError) -> &rustledger_core::BookingError {

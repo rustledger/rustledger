@@ -1267,14 +1267,13 @@ fn check_row(line: &str) -> RowResult {
                 .unwrap_or(0);
             let listed = exceptions()
                 .get(&(tail.as_str(), l))
-                .map(|reason| {
+                .map_or_default(|reason| {
                     let (lr, lb, lm) = reason_counts(reason);
                     format!(
                         ", a listed exception written for rledger {lr} / beancount {lb} / \
                          main {lm}, not these counts"
                     )
-                })
-                .unwrap_or_default();
+                });
             unexplained.push(format!(
                 "{l} ({:?}: later grammar {}, rledger with inner BOMs made `$` \
                  {rewritten}{listed})",

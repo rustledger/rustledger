@@ -408,8 +408,7 @@ impl CsvImporter {
             .narration_column
             .as_ref()
             .and_then(|col| self.get_column(record, col, header_map).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
+            .map_or_default(|s| s.trim().to_string());
 
         // Get payee
         let payee = csv_config

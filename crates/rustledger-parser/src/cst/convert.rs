@@ -2504,7 +2504,7 @@ fn convert_transaction(
             .unwrap_or_default()
     };
     let payee = slots.payee().map(|i| InternedStr::from(nth(i)));
-    let narration = InternedStr::from(slots.directive_narration().map(nth).unwrap_or_default());
+    let narration = InternedStr::from(slots.directive_narration().map_or_default(nth));
 
     // Tags / links from the TRANSACTION node: the typed AST
     // accessor `tags()`/`links()` is scoped to the header region.

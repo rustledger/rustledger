@@ -1853,8 +1853,7 @@ fn run_booking(
         .with_account_types(
             gains
                 .as_ref()
-                .map(|sink| sink.account_types.clone())
-                .unwrap_or_default(),
+                .map_or_default(|sink| sink.account_types.clone()),
         )
         // No inventory for an account booking never reads
         // (`rustledger_booking::UnreadInventories`): nothing else reads this

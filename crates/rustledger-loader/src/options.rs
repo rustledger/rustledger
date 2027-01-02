@@ -614,8 +614,7 @@ impl RejectedOption {
         let site = self
             .site
             .as_ref()
-            .map(|s| format!(" at {}:{}", s.file, s.line))
-            .unwrap_or_default();
+            .map_or_default(|s| format!(" at {}:{}", s.file, s.line));
         format!(
             "option \"{}\"{site}: \"{}\" is not a booking method (E7002); refusing to \
              derive figures, which would be booked with {booked_with}",

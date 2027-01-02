@@ -46,7 +46,7 @@ default-members = [
 [workspace.package]
 version = "0.25.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.98"
 license = "GPL-3.0-only"
 repository = "https://github.com/rustledger/rustledger"
 homepage = "https://rustledger.github.io"
@@ -140,14 +140,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wasm-bindgen = "0.2"
 serde-wasm-bindgen = "0.6"
 # `default-features = false` drops ONLY wasmtime's `cache` feature (the list
-# below is wasmtime 51's default set minus `cache`). rustledger never enables
+# below is wasmtime 52's default set minus `cache`). rustledger never enables
 # wasmtime's on-disk compilation cache (no `Config::cache` / `CacheConfig`
 # use; the Python runtime keeps its own precompiled-module cache via
 # `Engine::detect_precompiled_file`), and `cache` is the sole path that pulls
 # zstd 0.13 / zstd-safe 7 (RUSTSEC-2026-0391/0398/0403/0410, which need
 # zstd 0.14 to fix). Revisit when bumping wasmtime: re-sync this list with
 # the new version's `[features] default`, still omitting `cache`.
-wasmtime = { version = "51.0.2", default-features = false, features = [
+wasmtime = { version = "52.0.1", default-features = false, features = [
   "anyhow",
   "async",
   "backtrace",
@@ -174,7 +174,7 @@ wasmtime = { version = "51.0.2", default-features = false, features = [
   "compile-time-builtins",
   "wit-parser",
 ] }
-wasmtime-wasi = "51.0.2"
+wasmtime-wasi = "52.0.1"
 wat = "1"
 # WIT / Component Model guest bindings (rustledger-ffi-component, #1384)
 wit-bindgen = "0.64"

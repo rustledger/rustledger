@@ -43,7 +43,7 @@ concurrency:
 jobs:
   # MSRV check - verify minimum supported Rust version
   msrv:
-    name: MSRV (1.97)
+    name: MSRV (1.98)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          toolchain: "1.97"
+          toolchain: "1.98"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

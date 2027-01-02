@@ -699,13 +699,10 @@ pub fn validate_transaction_balance<'t>(
         // Get the tolerance for this currency, defaulting to 0 (exact balance).
         // Python beancount uses 0 as default when no posting contributes decimal
         // precision for a currency (all integer amounts → exact balance required).
-        let tolerance: bigdecimal::BigDecimal = tolerances
-            .get(currency)
-            .map(|d| {
-                use std::str::FromStr;
-                bigdecimal::BigDecimal::from_str(&d.to_string()).unwrap_or_default()
-            })
-            .unwrap_or_default();
+        let tolerance: bigdecimal::BigDecimal = tolerances.get(currency).map_or_default(|d| {
+            use std::str::FromStr;
+            bigdecimal::BigDecimal::from_str(&d.to_string()).unwrap_or_default()
+        });
         let allowed = match allowances.get(currency) {
             Some(allowance) => tolerance + allowance,
             None => tolerance,

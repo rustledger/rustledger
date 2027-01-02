@@ -152,14 +152,12 @@ fn ledger(
 /// The stock account's lots, normalized for comparison: non-empty
 /// positions as `(units, cost)`, sorted.
 fn lots(inv: Option<&Inventory>) -> Vec<String> {
-    let mut out: Vec<String> = inv
-        .map(|inv| {
-            inv.positions()
-                .filter(|p| !p.is_empty())
-                .map(|p| format!("{:?} {:?}", p.units, p.cost))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut out: Vec<String> = inv.map_or_default(|inv| {
+        inv.positions()
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("{:?} {:?}", p.units, p.cost))
+            .collect()
+    });
     out.sort();
     out
 }

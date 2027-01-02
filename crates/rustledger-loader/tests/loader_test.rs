@@ -3187,24 +3187,32 @@ fn native_plugins_only_skips_wasm_and_python_plugins_2486() {
     let errors: Vec<_> = ledger
         .errors
         .iter()
-        .map(|e| (e.code.as_str(), e.message.as_str()))
+        .map(|e| {
+            (
+                e.code.as_str(),
+                e.message.as_str(),
+                e.location.as_ref().map(|l| l.line),
+            )
+        })
         .collect();
     assert_eq!(
         errors,
-        [("E8001", "Plugin not found: \"autoaccounts\"")],
+        [("E8001", "Plugin not found: \"autoaccounts\"", Some(2))],
         "native-only must skip every WASM and Python reference without \
-         resolving it, still run auto_accounts, and still report the typo"
+         resolving it, still run auto_accounts, and still report the typo, \
+         at its `plugin` line (#3624)"
     );
 
     // The control: by default the same ledger resolves `bad.wasm` and
     // reports it, so the assertion above is not vacuous.
+    // Whether its load fails or this build lacks the runtime, the error is
+    // at its `plugin` line (#3624).
     let ledger = load(&path, &LoadOptions::default()).expect("load");
     assert!(
-        ledger
-            .errors
-            .iter()
-            .any(|e| e.phase == "plugin" && e.message.contains("bad.wasm")),
-        "by default the WASM plugin is resolved and reported: {:?}",
+        ledger.errors.iter().any(|e| e.phase == "plugin"
+            && e.message.contains("bad.wasm")
+            && e.location.as_ref().map(|l| l.line) == Some(3)),
+        "by default the WASM plugin is resolved and reported at line 3: {:?}",
         ledger.errors
     );
 }

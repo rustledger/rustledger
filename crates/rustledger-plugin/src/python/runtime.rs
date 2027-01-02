@@ -1259,9 +1259,12 @@ fn parse_plugin_output(output: &[u8], input_len: usize) -> Result<PluginOutput, 
                     .get("line_number")
                     .and_then(serde_json::Value::as_u64)
                     .map(|n| n as u32),
-                // A Python plugin's errors are findings: only the host's
-                // native plugins mark a failure.
-                failed: false,
+                // A Python plugin's own errors are findings. The compat
+                // layer marks the ones that say the plugin could not run
+                // (an entry point that raised, a `__plugins__` it cannot
+                // call), which the loader reports at the `plugin`
+                // directive (#3624).
+                failed: v.get("failed").and_then(serde_json::Value::as_bool) == Some(true),
             })
         })
         .collect();

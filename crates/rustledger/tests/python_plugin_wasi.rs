@@ -35,6 +35,8 @@ const WATCHDOG: Duration = Duration::from_secs(120);
 
 struct Run {
     out: String,
+    /// What it printed on stdout alone (a `--format json` document).
+    stdout: String,
     success: bool,
     status: ExitStatus,
 }
@@ -84,9 +86,9 @@ fn run(bin: &Path, dir: &Path, args: &[&str]) -> Run {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    let stdout = String::from_utf8_lossy(&stdout.join().expect("stdout reader")).into_owned();
     let out = format!(
-        "{}{}",
-        String::from_utf8_lossy(&stdout.join().expect("stdout reader")),
+        "{stdout}{}",
         String::from_utf8_lossy(&stderr.join().expect("stderr reader"))
     );
     assert!(
@@ -95,6 +97,7 @@ fn run(bin: &Path, dir: &Path, args: &[&str]) -> Run {
     );
     Run {
         out,
+        stdout,
         success: status.success(),
         status,
     }
@@ -341,12 +344,38 @@ def shout(entries, options_map):
             for e in entries], []
 ";
     let (dir, ledger) = setup(plugin, "plugin \"plugin.py\"");
-    let r = run(&bin, dir.path(), &["check", ledger.to_str().unwrap()]);
+    // JSON: the error is located at the `plugin` line (#3624), and as a text
+    // snippet its message would wrap at a width that depends on the path.
+    let r = run(
+        &bin,
+        dir.path(),
+        &["check", "--format", "json", ledger.to_str().unwrap()],
+    );
     assert!(!r.success, "{}", r.out);
-    assert!(
-        r.out.contains(
-            r#"error[PLUGIN]: __plugins__ of Python plugin "plugin.py" lists "missing", which the plugin does not define"#
-        ),
+    let json: serde_json::Value = serde_json::from_str(&r.stdout).expect("JSON");
+    let reported: Vec<_> = json["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|d| {
+            (
+                d["code"].clone(),
+                d["line"].clone(),
+                d["end_column"].clone(),
+                d["message"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [(
+            "PLUGIN".into(),
+            1.into(),
+            // The end of `plugin "plugin.py"`: an unlocated error is put at
+            // line 1, column 1 to 1.
+            19.into(),
+            r#"__plugins__ of Python plugin "plugin.py" lists "missing", which the plugin does not define"#.into()
+        )],
         "{}",
         r.out
     );

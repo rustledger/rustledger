@@ -2393,17 +2393,14 @@ fn dispatch_plugins(
                 // run; `declare_plugins` did not count it. Reported once, in
                 // the pass that runs the regular plugins.
                 if plugin.config.is_some() && pass == PluginPass::PostBooking && only.is_none() {
-                    errors.push(
-                        LedgerError::error(
-                            "PLUGIN",
-                            format!(
-                                "Error applying plugin \"{}\": it takes no configuration",
-                                plugin.name
-                            ),
-                        )
-                        .with_phase("plugin")
-                        .with_plugin_failure(),
-                    );
+                    errors.push(declaration_error(
+                        plugin,
+                        source_map,
+                        format!(
+                            "Error applying plugin \"{}\": it takes no configuration",
+                            plugin.name
+                        ),
+                    ));
                 }
                 continue;
             }
@@ -2524,13 +2521,15 @@ fn dispatch_plugins(
                 invocation.force_python,
             ) == rustledger_plugin::ExternalPluginKind::Unknown
             {
-                errors.push(
+                errors.push(at_declaration(
                     resolve_error_to_ledger(&rustledger_plugin::PluginResolveError::NotFound {
                         name: invocation.name.clone(),
                         suggested_file: None,
                     })
                     .with_plugin_failure(),
-                );
+                    invocation.declaration,
+                    source_map,
+                ));
             }
             continue;
         }
@@ -2549,7 +2548,11 @@ fn dispatch_plugins(
         ) {
             Ok(resolved) => resolved,
             Err(e) => {
-                errors.push(resolve_error_to_ledger(&e).with_plugin_failure());
+                errors.push(at_declaration(
+                    resolve_error_to_ledger(&e).with_plugin_failure(),
+                    invocation.declaration,
+                    source_map,
+                ));
                 continue;
             }
         };
@@ -2582,7 +2585,11 @@ fn dispatch_plugins(
                     plugin_options.use_total_cost_lot_matching,
                 )?;
             }
-            Err(e) => errors.push(run_error_to_ledger(&e).with_plugin_failure()),
+            Err(e) => errors.push(at_declaration(
+                run_error_to_ledger(&e).with_plugin_failure(),
+                invocation.declaration,
+                source_map,
+            )),
         }
     }
 
@@ -2630,10 +2637,32 @@ fn rejected_configuration(plugin: &Plugin) -> Option<String> {
 /// A plugin failure reported at the plugin's declaration.
 #[cfg(feature = "plugins")]
 fn declaration_error(plugin: &Plugin, source_map: &SourceMap, message: String) -> LedgerError {
-    let mut error = LedgerError::error("PLUGIN", message)
-        .with_phase("plugin")
-        .with_plugin_failure();
-    if let Ok(file_id) = u16::try_from(plugin.file_id) {
+    at_declaration(
+        LedgerError::error("PLUGIN", message)
+            .with_phase("plugin")
+            .with_plugin_failure(),
+        Some(plugin),
+        source_map,
+    )
+}
+
+/// `error` located at the `plugin` directive that declared the failing
+/// plugin, when there is one and `error` has no location yet.
+///
+/// A plugin that cannot be found, loaded or run is the declaration's
+/// failure, as a rejected configuration is (`record_plugin_errors`): without
+/// this it printed as `<unknown>:` (#3624). A plugin with no declaration (a
+/// CLI `--plugin`, `--auto`, document discovery) keeps no location.
+#[cfg(feature = "plugins")]
+fn at_declaration(
+    mut error: LedgerError,
+    declaration: Option<&Plugin>,
+    source_map: &SourceMap,
+) -> LedgerError {
+    if error.location.is_none()
+        && let Some(plugin) = declaration
+        && let Ok(file_id) = u16::try_from(plugin.file_id)
+    {
         let span = plugin.span;
         error = error.with_source_span((span.start(), span.end()), file_id);
         error.location = source_map.locate(file_id, span.start());
@@ -2694,18 +2723,13 @@ fn record_plugin_errors(
     declaration: Option<&Plugin>,
 ) {
     errors.extend(plugin_errors.iter().map(|err| {
-        let mut error = plugin_error_to_ledger_error(err, source_map);
+        let error = plugin_error_to_ledger_error(err, source_map);
         // A rejected config belongs to its declaration, not a ledger entry.
-        if err.failed
-            && error.location.is_none()
-            && let Some(plugin) = declaration
-            && let Ok(file_id) = u16::try_from(plugin.file_id)
-        {
-            let span = plugin.span;
-            error = error.with_source_span((span.start(), span.end()), file_id);
-            error.location = source_map.locate(file_id, span.start());
+        if err.failed {
+            at_declaration(error, declaration, source_map)
+        } else {
+            error
         }
-        error
     }));
 }
 

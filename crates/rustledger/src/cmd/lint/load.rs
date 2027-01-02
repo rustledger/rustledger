@@ -483,7 +483,8 @@ mod tests {
         let err = load_booked(&path).unwrap_err().to_string();
         assert!(
             err.starts_with(&format!(
-                "{}: cannot inspect a ledger whose processing failed: E800",
+                "{}: cannot inspect a ledger whose processing failed: {}:1: E800",
+                path.display(),
                 path.display()
             )),
             "{err}"

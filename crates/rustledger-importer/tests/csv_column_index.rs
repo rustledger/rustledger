@@ -264,3 +264,25 @@ fn test_non_ascii_delimiter_is_refused() {
         "{err:#}"
     );
 }
+
+/// A `delimiter` that is not exactly one character is refused by name
+/// instead of being cut to its first character (`";;"` split on `;`) or,
+/// when empty, silently replaced by `,`.
+#[test]
+fn test_multi_character_or_empty_delimiter_is_refused() {
+    for (setting, n) in [(";;", 2), ("", 0)] {
+        let entry = ImporterEntry::from_toml_str(&format!(
+            "name = \"t\"\naccount = \"Assets:Bank\"\ncurrency = \"USD\"\n\
+             delimiter = {setting:?}\ndate_column = 0\nnarration_column = 1\namount_column = 2\n"
+        ))
+        .unwrap();
+        let err = build_config_from_entry(&entry).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "invalid delimiter {setting:?}: the CSV reader splits on one ASCII character, \
+                 and {setting:?} is {n} characters"
+            )
+        );
+    }
+}

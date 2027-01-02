@@ -495,7 +495,12 @@ jobs:
           # land during the wait.
           echo "Checking for rustledger $VERSION in COPR..."
           for i in $(seq 1 40); do
-            AVAILABLE=$(dnf info --refresh rustledger 2>/dev/null | grep -E "^Version" | awk '{print $3}' || echo "not found")
+            # `dnf info` can print more than one Version line: the v0.26.0
+            # run got "0.26.0" twice, which never equals "0.26.0", and
+            # failed after an hour with COPR serving the release. Take the
+            # highest.
+            AVAILABLE=$(dnf info --refresh rustledger 2>/dev/null | grep -E "^Version" | awk '{print $3}' | sort -uV | tail -n 1)
+            AVAILABLE=${AVAILABLE:-not found}
             echo "COPR version: $AVAILABLE"
             if [ "$AVAILABLE" = "$VERSION" ]; then
               echo "COPR has the latest version"

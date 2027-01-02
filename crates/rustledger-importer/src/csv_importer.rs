@@ -133,7 +133,7 @@ impl CsvImporter {
             );
         }
 
-        let mut reader = Self::reader(content, csv_config);
+        let mut reader = Self::reader(content, csv_config)?;
 
         // Build column name to index map from headers
         let headers = Self::read_header(&mut reader, csv_config)?.unwrap_or_default();
@@ -373,6 +373,10 @@ impl CsvImporter {
         // Get date. No `Row N:` prefix on these messages: `parse_row`'s
         // caller adds `Row {row_num}: ` to every one it returns, so prefixing
         // here too produced a doubled `Row 1: Row 1: ...`.
+        if let Some(drop) = Self::index_past_row_end(record, "date_column", &csv_config.date_column)
+        {
+            return Err(drop);
+        }
         let date_str = self
             .get_column(record, &csv_config.date_column, header_map)
             .with_context(|| "missing date column".to_string())
@@ -453,6 +457,9 @@ impl CsvImporter {
         };
         let currency = match &csv_config.currency_column {
             Some(col) => {
+                if let Some(drop) = Self::index_past_row_end(record, "currency_column", col) {
+                    return Err(drop);
+                }
                 let cell = self
                     .get_column(record, col, header_map)
                     .context("failed to read configured currency column")
@@ -617,11 +624,16 @@ impl CsvImporter {
 
     /// The CSV reader every pass over a file uses, so the header that
     /// [`Self::header`] reports is the header extraction reads.
-    fn reader<'a>(content: &'a str, csv_config: &CsvConfig) -> csv::Reader<&'a [u8]> {
-        csv::ReaderBuilder::new()
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the delimiter is not one ASCII character
+    /// ([`CsvConfig::delimiter_byte`]).
+    fn reader<'a>(content: &'a str, csv_config: &CsvConfig) -> Result<csv::Reader<&'a [u8]>> {
+        Ok(csv::ReaderBuilder::new()
             .has_headers(csv_config.has_header)
-            .delimiter(csv_config.delimiter as u8)
-            .from_reader(content.as_bytes())
+            .delimiter(csv_config.delimiter_byte()?)
+            .from_reader(content.as_bytes()))
     }
 
     /// The header row's column names, in order, or `None` for a headerless
@@ -649,9 +661,10 @@ impl CsvImporter {
     ///
     /// # Errors
     ///
-    /// Returns an error when the header row is not valid CSV.
+    /// Returns an error when the header row is not valid CSV, or the
+    /// delimiter is not one ASCII character.
     pub fn header(content: &str, csv_config: &CsvConfig) -> Result<Option<Vec<String>>> {
-        Self::read_header(&mut Self::reader(content, csv_config), csv_config)
+        Self::read_header(&mut Self::reader(content, csv_config)?, csv_config)
     }
 
     /// Reject duplicate headers only when a configured column refers to them
@@ -948,10 +961,33 @@ impl CsvImporter {
             .with_context(|| format!("Column index {index} out of bounds"))
     }
 
+    /// A column index (setting `key`) past this row's last cell, as
+    /// `COLUMN_UNREADABLE` naming the setting, the index and the row's
+    /// width: in a headerless file that is the only place an out-of-range
+    /// index shows (#3589 for the amount, debit and credit columns, #3626
+    /// for the date and currency columns). `None` for a name, or an index
+    /// the row has.
+    fn index_past_row_end(
+        record: &csv::StringRecord,
+        key: &str,
+        spec: &ColumnSpec,
+    ) -> Option<RowDrop> {
+        match spec {
+            ColumnSpec::Index(i) if *i >= record.len() => Some(RowDrop::new(
+                ImportCode::ColumnUnreadable,
+                format!(
+                    "{key} {i} is past the last cell of this row \
+                     (it has {} cells, numbered from 0)",
+                    record.len()
+                ),
+            )),
+            _ => None,
+        }
+    }
+
     /// The cell an amount, debit or credit column (setting `key`) names on
-    /// this row. An index past the row's last cell is `COLUMN_UNREADABLE`
-    /// naming the setting, the index and the row's width: in a headerless
-    /// file that is the only place an out-of-range index shows (#3589).
+    /// this row; an index past the row's end is
+    /// [`Self::index_past_row_end`]'s error.
     fn amount_cell<'a>(
         &self,
         record: &'a csv::StringRecord,
@@ -959,17 +995,8 @@ impl CsvImporter {
         spec: &ColumnSpec,
         header_map: &HashMap<String, usize>,
     ) -> std::result::Result<&'a str, RowDrop> {
-        if let ColumnSpec::Index(i) = spec
-            && *i >= record.len()
-        {
-            return Err(RowDrop::new(
-                ImportCode::ColumnUnreadable,
-                format!(
-                    "{key} {i} is past the last cell of this row \
-                     (it has {} cells, numbered from 0)",
-                    record.len()
-                ),
-            ));
+        if let Some(drop) = Self::index_past_row_end(record, key, spec) {
+            return Err(drop);
         }
         self.get_column(record, spec, header_map)
             .map_err(RowDrop::from_error(ImportCode::ColumnUnreadable))
@@ -2537,6 +2564,47 @@ not-a-date,Coffee,-5.00
             "{:?}",
             result.diagnostics
         );
+    }
+
+    /// #3626: a headerless date or currency column index past the row's
+    /// end names the setting, the index and the row's width, as the amount
+    /// columns do (#3589).
+    #[test]
+    fn test_csv_import_date_and_currency_index_past_row_end() {
+        let build = |date: usize, currency: Option<usize>| {
+            let builder = ImporterConfig::csv()
+                .account("Assets:Bank")
+                .currency("USD")
+                .date_column_index(date)
+                .narration_column_index(1)
+                .amount_column_index(2)
+                .has_header(false);
+            match currency {
+                Some(c) => builder.currency_column_index(c),
+                None => builder,
+            }
+            .build()
+            .unwrap()
+        };
+        let csv_content = "2024-01-15,Coffee,-5.00\n";
+        for (config, want) in [
+            (
+                build(9, None),
+                "Row 1: date_column 9 is past the last cell of this row (it has 3 cells, numbered from 0)",
+            ),
+            (
+                build(0, Some(5)),
+                "Row 1: currency_column 5 is past the last cell of this row (it has 3 cells, numbered from 0)",
+            ),
+        ] {
+            let result = CsvImporter.extract_string(csv_content, &config).unwrap();
+            assert_eq!(result.directives, [] as [rustledger_core::Directive; 0]);
+            let [diag] = &result.diagnostics[..] else {
+                panic!("{:?}", result.diagnostics);
+            };
+            assert_eq!(diag.code, ImportCode::ColumnUnreadable);
+            assert_eq!(diag.message, want);
+        }
     }
 
     #[test]

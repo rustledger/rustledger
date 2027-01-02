@@ -1,0 +1,4 @@
+- **Three clearer CSV import messages**: the importer now says what is actually wrong in each case (#3626).
+  - With `time_zone` set, the note about rows whose time was left out no longer says "Set `time_zone` on the importer". Those rows hold a local time that is not one instant in that zone (a DST gap or fold), and the note now says so and asks for an offset.
+  - In a headerless file, a `date_column` or `currency_column` index past the end of the row is reported as `date_column 9 is past the last cell of this row (it has 3 cells, numbered from 0)`, as the amount, debit and credit columns already are (#3589). It used to say only `missing date column`.
+  - A non-ASCII `delimiter` (in `importers.toml` or `--delimiter`) is refused with `invalid delimiter '§': the CSV reader splits on one ASCII character`. It used to be cut to one byte, so `§` split on a byte inside other UTF-8 characters and the file failed with an `invalid utf-8` error.

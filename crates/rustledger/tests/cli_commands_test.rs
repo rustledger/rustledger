@@ -2968,3 +2968,60 @@ fn test_extract_time_zone_note_and_non_ascii_delimiter() {
         "{stderr}"
     );
 }
+
+/// A `delimiter = ";;"` in `importers.toml` is refused by name instead of
+/// being cut to `;`. `--delimiter ";;"` is refused by the argument parser,
+/// which reads the flag as one character.
+#[test]
+fn test_extract_multi_character_delimiter_is_refused() {
+    let rledger = common::rledger_binary();
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let run = |args: &[&str]| {
+        let output = Command::new(&rledger)
+            .args(args)
+            .current_dir(dir)
+            .env("RLEDGER_CONFIG_DIR", dir)
+            .output()
+            .expect("run rledger");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    std::fs::write(
+        dir.join("bank.csv"),
+        "Date;;Description;;Amount\n2024-01-15;;Coffee;;-3.50\n",
+    )
+    .expect("write");
+    std::fs::write(
+        dir.join("importers.toml"),
+        "[[importers]]\nname = \"bank\"\naccount = \"Assets:Bank\"\nfilename_pattern = \"*.csv\"\n\
+         delimiter = \";;\"\ndate_column = \"Date\"\namount_column = \"Amount\"\n\
+         narration_column = \"Description\"\ncurrency = \"USD\"\n",
+    )
+    .expect("write");
+    let (ok, stderr) = run(&["extract", "--config", "importers.toml", "bank.csv"]);
+    assert!(!ok, "{stderr}");
+    assert!(
+        stderr.contains(
+            "invalid delimiter \";;\": the CSV reader splits on one ASCII character, \
+             and \";;\" is 2 characters"
+        ),
+        "{stderr}"
+    );
+
+    let (ok, stderr) = run(&[
+        "extract",
+        "--delimiter",
+        ";;",
+        "-a",
+        "Assets:Bank",
+        "--currency",
+        "USD",
+        "bank.csv",
+    ]);
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("--delimiter"), "{stderr}");
+    assert!(stderr.contains("too many characters"), "{stderr}");
+}

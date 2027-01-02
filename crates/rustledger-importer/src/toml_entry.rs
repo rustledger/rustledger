@@ -12,7 +12,9 @@
 //! `toml`/`serde`.
 
 use crate::ImporterConfig;
-use crate::config::{AccountMapping, ColumnSpec, CsvConfigBuilder, ImporterType, MappingMode};
+use crate::config::{
+    AccountMapping, ColumnSpec, CsvConfig, CsvConfigBuilder, ImporterType, MappingMode,
+};
 use crate::payees::PayeeRules;
 use anyhow::{Result, anyhow};
 use format_num_pattern::Locale;
@@ -752,10 +754,8 @@ pub fn build_config_from_entry(entry: &ImporterEntry) -> Result<ImporterConfig> 
     if let Some(ref format) = entry.amount_format {
         builder = builder.amount_format(format);
     }
-    if let Some(ref delim) = entry.delimiter
-        && let Some(c) = delim.chars().next()
-    {
-        builder = builder.delimiter(c);
+    if let Some(ref delim) = entry.delimiter {
+        builder = builder.delimiter(CsvConfig::delimiter_from_setting(delim)?);
     }
     if let Some(skip) = entry.skip_rows {
         builder = builder.skip_rows(skip);

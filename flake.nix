@@ -566,6 +566,12 @@
             RUST_LOG = "info";
             RUST_MIN_STACK = "8388608"; # 8MB stack for debug builds
 
+            # Marks THIS shell, which ships the compat tooling (bean-price and
+            # friends under scripts/bin/). `IN_NIX_SHELL` cannot say that: the
+            # minimal `.#msrv` shell below sets it too, without the tooling.
+            # Read by `bean_price_must_be_on_path_in_dev_shell`.
+            RLEDGER_DEV_SHELL = "default";
+
             # For rust-analyzer
             RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           };

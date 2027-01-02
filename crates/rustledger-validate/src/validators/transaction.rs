@@ -676,8 +676,15 @@ pub fn validate_transaction_balance<'t>(
         return;
     }
 
-    // Slow path: use arbitrary-precision arithmetic for edge cases where
-    // Decimal's 28-digit precision causes false positives.
+    // Slow path: the residual as beancount computes it, in Python's
+    // 28-significant-digit arithmetic with no exponent floor and in posting
+    // order (`rustledger_booking::calculate_residual_beancount_with_allowance`,
+    // the same residual booking's underflow refusal reads). It keeps what a
+    // `Decimal` cannot hold (a `1E-29` residual, #3460; an over-precise one
+    // among written amounts, #1240) and loses what Python loses: `1000 USD`,
+    // a `1E-29 USD` product, `-1000 USD` balances there, because `1000 +
+    // 1E-29` is `1000.000000000000000000000000`, and bean-check 3.2.3 passes
+    // it. The exact residual reported that `1E-29`.
     //
     // The verdict is made here, so this is where a number booking solved is
     // judged by its own rounding (#3421): each currency's tolerance is
@@ -685,15 +692,30 @@ pub fn validate_transaction_balance<'t>(
     // weighs in it, times its weight factor
     // (`rustledger_booking::calculate_residual_precise_with_allowance`).
     // Written numbers add nothing, so an over-precise imbalance among them
-    // (#1240) is reported as before. Only reached off a non-zero (or
-    // rounded) fast-tier residual, so a balanced transaction pays nothing for it, and the
-    // booking-reuse skip in `validate_transaction_late` (a zero residual) is
-    // a pass either way.
+    // (#1240) is reported as before.
+    //
+    // Python's arithmetic rounds a product of a solved number too, by up to
+    // half a unit in the product's 28th significant digit, which its own
+    // half ulp need not cover: `LOT {124751 USD}` solved against `5335977
+    // USD` and `-8443008 USD` books `24.90586047406433615762599097 LOT`, as
+    // beancount does, whose product rounds to a `-1E-21 USD` residual
+    // (bean-check 3.2.3 reports it). A number booking solved is not to draw
+    // an `E3001` (#3421, B-20), so a currency a solved number weighs in
+    // is reported only when its exact residual is outside the allowance
+    // too: a correctly rounded solved number passes as it always did. One
+    // that is not is reported, with beancount's residual.
+    //
+    // Only reached off a non-zero (or rounded) fast-tier residual, so a
+    // balanced transaction pays nothing for it, and the booking-reuse skip
+    // in `validate_transaction_late` (a zero residual) is a pass either way.
     let rustledger_booking::PreciseResidual {
         residuals,
         allowances,
-    } = rustledger_booking::calculate_residual_precise_with_allowance(txn);
+    } = rustledger_booking::calculate_residual_beancount_with_allowance(txn);
     let tolerances = tolerances();
+    // The exact residual, for a currency a solved number weighs in whose
+    // beancount residual is outside the allowance; computed at most once.
+    let mut exact: Option<FxHashMap<rustledger_core::Currency, bigdecimal::BigDecimal>> = None;
 
     for (currency, residual) in &residuals {
         // Get the tolerance for this currency, defaulting to 0 (exact balance).
@@ -708,13 +730,24 @@ pub fn validate_transaction_balance<'t>(
             None => tolerance,
         };
 
-        if residual.abs() > allowed {
-            errors.push(ValidationError::new(
-                ErrorCode::TransactionUnbalanced,
-                format!("Transaction does not balance: residual {residual} {currency}"),
-                txn.date,
-            ));
+        if residual.abs() <= allowed {
+            continue;
         }
+        if allowances.contains_key(currency) {
+            let exact =
+                exact.get_or_insert_with(|| rustledger_booking::calculate_residual_precise(txn));
+            if exact
+                .get(currency)
+                .is_some_and(|exact| exact.abs() <= allowed)
+            {
+                continue;
+            }
+        }
+        errors.push(ValidationError::new(
+            ErrorCode::TransactionUnbalanced,
+            format!("Transaction does not balance: residual {residual} {currency}"),
+            txn.date,
+        ));
     }
 }
 /// Calculate per-currency balance tolerances for a transaction.
@@ -1380,15 +1413,25 @@ mod validator_comparison_tests {
         has(&errs, ErrorCode::TransactionUnbalanced)
     }
 
-    /// The correctly rounded quotient booking solves (#3421) balances; the
-    /// same number written by the author does not (#1240), and a solved
-    /// number off by more than half a unit in its last place does not
-    /// either, however small the miss (a booking that stored it wrongly).
+    /// The correctly rounded quotient booking solves (#3421) balances, and a
+    /// solved number off by more than half a unit in its last place does
+    /// not, however small the miss (a booking that stored it wrongly).
+    ///
+    /// Written by the author, the same number balances too: its weight is
+    /// `3552759.99999999999999999991…`, which beancount's 28 significant
+    /// digits round to `3552760`, and the residual is summed as beancount sums
+    /// it, so bean-check 3.2.3 is clean. One unit in its last place higher,
+    /// written, is not: bean-check 3.2.3 reports `(0.000000000000000000002
+    /// USD)`.
     #[test]
     fn test_validate_transaction_balance_allows_a_solved_number_its_own_rounding() {
         let rounded = dec!(204.4871647289052607344307586);
         assert!(!unbalanced(&eur_at_17374(rounded, true)));
-        assert!(unbalanced(&eur_at_17374(rounded, false)));
+        assert!(!unbalanced(&eur_at_17374(rounded, false)));
+        assert!(unbalanced(&eur_at_17374(
+            rounded + dec!(0.0000000000000000000000001),
+            false
+        )));
         // One unit in the last place off: up to ~1.8e-21 USD, past the
         // allowance of ½ × 1e-25 × 17374 ≈ 8.7e-22 USD.
         let one_ulp = dec!(0.0000000000000000000000001);

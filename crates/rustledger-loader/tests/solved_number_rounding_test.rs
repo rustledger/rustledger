@@ -227,21 +227,31 @@ fn test_solved_numbers_near_the_decimal_limits_balance() {
     );
 }
 
-/// Still strict on what the author wrote: weights among written amounts that
-/// miss by `~1e-25`, beyond `Decimal`'s 28 digits, are reported as before
-/// (#1240). Here the fast tier's product rounds, the exact one does not.
+/// Still strict on what the author wrote, as beancount's arithmetic judges
+/// it (#1240). The correctly rounded quotient, written, weighs
+/// `3552759.99999999999999999991…`, which 28 significant digits round to
+/// `3552760`: bean-check 3.2.3 accepts it, and so does the check now (it
+/// reported the exact `-8.36E-23 USD`). One unit in its last place higher
+/// misses by `2E-21 USD` in 28 digits: bean-check 3.2.3 reports
+/// `(0.000000000000000000002 USD)`.
 #[test]
 fn test_an_over_precise_imbalance_among_written_amounts_is_still_reported() {
-    let ledger = load(&format!(
-        "{OPENS}
+    let written = |units: &str| {
+        load(&format!(
+            "{OPENS}
 2024-01-02 * \"t\"
-  Assets:Eur   204.4871647289052607344307586 EUR @ 17374 USD
+  Assets:Eur   {units} EUR @ 17374 USD
   Assets:Cash  -3552760 USD
 "
-    ));
+        ))
+    };
     assert_eq!(
-        errors(&ledger),
-        vec!["E3001: Transaction does not balance: residual -8.36E-23 USD".to_string()]
+        errors(&written("204.4871647289052607344307586")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        errors(&written("204.4871647289052607344307587")),
+        vec!["E3001: Transaction does not balance: residual 2E-21 USD".to_string()]
     );
 }
 
@@ -304,7 +314,7 @@ fn test_a_plugin_round_trip_keeps_the_smaller_allowance() {
     let coarse = load(&format!("{RENAME}{OPENS}{COARSE_PRICE}"));
     assert_eq!(
         errors(&coarse),
-        vec!["E3001: Transaction does not balance: residual 1.50216138640694E-14 USD".to_string()]
+        vec!["E3001: Transaction does not balance: residual 1.502161386407E-14 USD".to_string()]
     );
 }
 

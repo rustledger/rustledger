@@ -503,6 +503,9 @@ jobs:
       # lived in a `#[cfg(test)]` module, so the plugins still built fine and a
       # build-only gate would have stayed green through the exact regression
       # this job exists to catch.
+      #
+      # Native tests never LOAD a plugin, though: the Regression Tests job
+      # builds the plugins for wasm32 and runs them under rledger (#3624).
       - name: Build and test each example plugin
         run: |
           set -euo pipefail
@@ -817,6 +820,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
+        with:
+          # The example plugins, built below as the docs tell authors to.
+          targets: wasm32-unknown-unknown
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -825,6 +831,38 @@ jobs:
         run: cargo build --release --bin rledger
       - name: Run regression tests
         run: ./scripts/test-regressions.sh ./target/release/rledger
+      # The example plugins, built as the docs tell authors to build them and
+      # loaded by this release rledger. The Example Plugins job runs only
+      # their native `cargo test`, which never loads them, so four of the five
+      # shipped without the `__rustledger_abi_version` export and the host
+      # refused every one of those (#3624). Here and not in that job because
+      # this job already has an rledger to load them with; building another
+      # there would cost more than that job's whole time budget. Each
+      # `example.beancount` carries `; ASSERT:` lines for the plugin's effect
+      # (a warning it reports, a tag it adds), run by the same script as the
+      # regression ledgers.
+      - name: Load each example plugin
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ledgers=()
+          for manifest in examples/wasm-plugin*/Cargo.toml; do
+            dir=$(dirname "$manifest")
+            echo "::group::build $dir"
+            # `--target-dir` so the `.wasm` lands where its ledger's `plugin`
+            # line looks (and the two `example-plugin` packages do not share
+            # one output file).
+            cargo build --release --target wasm32-unknown-unknown \
+              --manifest-path "$manifest" --target-dir "$dir/target"
+            echo "::endgroup::"
+            ledgers+=("$dir/example.beancount")
+          done
+          # A glob that matches nothing would run no example, and pass.
+          if [ "${#ledgers[@]}" -lt 4 ]; then
+            echo "::error::expected at least 4 example plugins, found ${#ledgers[@]}"
+            exit 1
+          fi
+          ./scripts/test-regressions.sh ./target/release/rledger "${ledgers[@]}"
       # The agent-skill eval harness (tests/skill-evals/, run live by the
       # manual skill-evals.yml): its checkers against canned agent outputs, no
       # model calls. Here because it needs this release rledger; `tests/**` in

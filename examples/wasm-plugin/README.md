@@ -24,7 +24,13 @@ cargo build --target wasm32-unknown-unknown --release
 
 ## Using the Plugin
 
-In your Beancount file:
+`example.beancount` loads the plugin you just built:
+
+```bash
+rledger check example.beancount
+```
+
+In your own Beancount file:
 
 ```beancount
 plugin "path/to/example_plugin.wasm" "threshold=5000"
@@ -39,19 +45,23 @@ plugin "path/to/example_plugin.wasm" "threshold=5000"
 
 ## Plugin Interface
 
-WASM plugins must export:
+The plugin is one function, `fn(PluginInput) -> PluginOutput`, handed to
+the `wasm_plugin_main!` macro from `rustledger-plugin-types` (the `guest`
+feature). The macro generates the three exports the host requires:
 
-- `alloc(size: u32) -> *mut u8` - Allocate memory
-- `process(input_ptr: u32, input_len: u32) -> u64` - Process directives
-
-The `process` function:
-
-1. Receives MessagePack-encoded `PluginInput`
-1. Returns packed pointer/length to MessagePack-encoded `PluginOutput`
+- `alloc(size: u32) -> *mut u8` - Allocate memory for the input
+- `process(input_ptr: u32, input_len: u32) -> u64` - Decode the
+  MessagePack `PluginInput`, call the function, return the packed
+  pointer/length of the MessagePack `PluginOutput`
+- `__rustledger_abi_version() -> u32` - The plugin-types ABI version the
+  plugin was built against; the host refuses a plugin whose version it does
+  not speak, so rebuild against the `rustledger-plugin-types` release that
+  matches your `rledger`
 
 ## Data Types
 
-See `src/lib.rs` for the complete type definitions that match `beancount-plugin/src/types.rs`.
+The types (`PluginInput`, `PluginOutput`, `PluginOp`, `DirectiveWrapper`,
+...) come from `rustledger-plugin-types`, the same crate the host uses.
 
 ## Testing
 

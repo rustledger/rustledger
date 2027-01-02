@@ -4016,6 +4016,39 @@ fn test_is_plugin_failure_marks_a_plugin_that_fails_to_run() {
     assert!(failed.iter().all(|e| e.is_plugin_failure()), "{failed:?}");
 }
 
+/// #3624: a WASM plugin that cannot be loaded is reported at the `plugin`
+/// line that declared it, not at no location (rendered `<unknown>:`).
+#[cfg(feature = "wasm-plugins")]
+#[test]
+fn test_wasm_plugin_load_error_located_at_plugin_directive() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("broken.wasm"), b"not a wasm module").unwrap();
+    let path = dir.path().join("ledger.beancount");
+    std::fs::write(
+        &path,
+        "2024-01-01 open Assets:Cash\n\nplugin \"broken.wasm\"\n",
+    )
+    .unwrap();
+    let ledger = rustledger_loader::load(&path, &rustledger_loader::LoadOptions::default())
+        .expect("should load");
+    let failed: Vec<_> = ledger
+        .errors
+        .iter()
+        .filter(|e| e.phase == "plugin" && e.message.contains("broken.wasm"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{:?}", ledger.errors);
+    let location = failed[0]
+        .location
+        .as_ref()
+        .unwrap_or_else(|| panic!("no location: {:?}", failed[0]));
+    assert_eq!(location.line, 3, "{location:?}");
+    assert_eq!(
+        location.file.file_name().and_then(|n| n.to_str()),
+        Some("ledger.beancount"),
+        "{location:?}"
+    );
+}
+
 /// #2906: document discovery takes a directory only when its NFKC-normalized
 /// path is a valid account by beancount's STRICT rule (`account.walk`
 /// normalizes, then checks `account.is_valid`), and skips every other one in

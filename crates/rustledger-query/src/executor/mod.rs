@@ -2151,6 +2151,14 @@ impl<'a> Executor<'a> {
     /// function on those values. What every function without a lazy-path arm
     /// takes, and what `COST(position)` falls back to when the posting's cost
     /// is not booked.
+    ///
+    /// `name` is already upper-cased ([`evaluate_function`](Self::evaluate_function)
+    /// matched on it), so this enters the dispatch past its own upper-casing:
+    /// [`Self::evaluate_function_on_values`] with the name it would compute.
+    /// Inlined into its per-row caller, as the whole call path was in
+    /// v0.25.0: each extra frame on it cost more than the dispatch (#3631).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn evaluate_on_argument_values(
         &self,
         name: &str,
@@ -2158,13 +2166,15 @@ impl<'a> Executor<'a> {
         ctx: &PostingContext,
     ) -> Result<Value, QueryError> {
         // On the stack for the usual one to three arguments: this runs once
-        // per call per row, and a `Vec` was an allocation each time.
-        let args = func
-            .args
-            .iter()
-            .map(|a| self.evaluate_expr(a, ctx))
-            .collect::<Result<smallvec::SmallVec<[Value; 3]>, _>>()?;
-        self.evaluate_function_on_values(name, &args)
+        // per call per row, and a `Vec` was an allocation each time. A loop,
+        // not `collect` over `Result`s: that left an out-of-line
+        // `try_process` frame per call.
+        let mut args = smallvec::SmallVec::<[Value; 3]>::new();
+        for arg in &func.args {
+            args.push(self.evaluate_expr(arg, ctx)?);
+        }
+        self.dispatch_function_on_upper(name, name, &args)
+            .map_err(|error| Self::signature_refusal(name, &args, error))
     }
 
     /// Evaluate a function with pre-evaluated arguments (for subquery context).
@@ -2258,9 +2268,22 @@ impl<'a> Executor<'a> {
     /// as it words them.
     fn dispatch_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
         let upper = UpperName::new(name);
-        let name_upper = upper.as_str();
-        if Self::is_null_in_null_out(name_upper, args.len())
-            && args.iter().any(|a| matches!(a, Value::Null))
+        self.dispatch_function_on_upper(name, upper.as_str(), args)
+    }
+
+    /// [`Self::dispatch_function_on_values`] of `name`, given it upper-cased
+    /// as `name_upper` (the name an unknown function is refused with stays
+    /// `name`, as the caller spelled it).
+    fn dispatch_function_on_upper(
+        &self,
+        name: &str,
+        name_upper: &str,
+        args: &[Value],
+    ) -> Result<Value, QueryError> {
+        // The NULL test first: nearly every call has no NULL argument, and
+        // it is a few compares where the name test is a string match.
+        if args.iter().any(|a| matches!(a, Value::Null))
+            && Self::is_null_in_null_out(name_upper, args.len())
         {
             return Ok(Value::Null);
         }

@@ -184,6 +184,13 @@ impl Executor<'_> {
     /// whenever it is known; `is_untyped` (in `evaluation.rs`) is the test
     /// for which operand is the untyped one, shared with the compile-time
     /// check that refuses the comparisons no cast can serve.
+    ///
+    /// Always inlined: it runs for every comparison and arithmetic operation
+    /// on every row, and as its own frame between [`Self::evaluate_binary_op`]
+    /// and [`Self::binary_op_on_values`] its call and return cost more than
+    /// the two `is_untyped` tests it exists for (#3631).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn binary_op_on_operands(
         &self,
         op: &BinaryOp,

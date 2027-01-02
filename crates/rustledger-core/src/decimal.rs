@@ -1238,11 +1238,15 @@ pub fn fills_decimal(number: Decimal) -> bool {
 #[must_use]
 pub fn python_str(number: Decimal) -> String {
     let scale = i64::from(number.scale());
-    let coefficient = number.mantissa().unsigned_abs().to_string();
-    let adjusted = coefficient.len() as i64 - scale - 1;
+    let mantissa = number.mantissa().unsigned_abs();
+    // The coefficient's digit count, without formatting it: nearly every
+    // number takes the plain branch, which never reads the digits (#3631).
+    let digits = mantissa.checked_ilog10().map_or(1, |d| i64::from(d) + 1);
+    let adjusted = digits - scale - 1;
     if adjusted >= -6 {
         return number.to_string();
     }
+    let coefficient = mantissa.to_string();
     let sign = if number.is_sign_negative() { "-" } else { "" };
     let (head, tail) = coefficient.split_at(1);
     let point = if tail.is_empty() { "" } else { "." };
@@ -1267,6 +1271,46 @@ mod tests {
         ] {
             let value = Decimal::from_str_exact(input).expect("literal");
             assert_eq!(python_str(value), want, "input {input}");
+        }
+    }
+
+    /// `python_str` counts the coefficient's digits arithmetically (#3631).
+    /// Pinned against the count it replaced, the length of the formatted
+    /// coefficient, on every digit-count boundary (0, 9/10, 99/100, ...,
+    /// the 96-bit maximum) at every scale and both signs: the two give the
+    /// same string.
+    #[test]
+    fn python_str_digit_count_matches_formatted_coefficient() {
+        fn reference(number: Decimal) -> String {
+            let scale = i64::from(number.scale());
+            let coefficient = number.mantissa().unsigned_abs().to_string();
+            let adjusted = coefficient.len() as i64 - scale - 1;
+            if adjusted >= -6 {
+                return number.to_string();
+            }
+            let sign = if number.is_sign_negative() { "-" } else { "" };
+            let (head, tail) = coefficient.split_at(1);
+            let point = if tail.is_empty() { "" } else { "." };
+            format!("{sign}{head}{point}{tail}E{adjusted}")
+        }
+        let max = Decimal::MAX.mantissa();
+        let mut mantissas = vec![0i128, 1, max];
+        let mut p = 10i128;
+        while p <= max {
+            mantissas.extend([p - 1, p, p + 1]);
+            p = p.saturating_mul(10);
+        }
+        for m in mantissas.into_iter().filter(|m| *m <= max) {
+            for scale in 0..=Decimal::MAX_SCALE {
+                for m in [m, -m] {
+                    let number = Decimal::from_i128_with_scale(m, scale);
+                    assert_eq!(
+                        python_str(number),
+                        reference(number),
+                        "{m} at scale {scale}"
+                    );
+                }
+            }
         }
     }
 

@@ -403,6 +403,14 @@ impl Executor<'_> {
     /// 1. each GROUP BY item: its types, then an aggregate it is or names;
     /// 1. HAVING, ORDER BY and PIVOT BY: their types.
     ///
+    /// Before all of these, a GROUP BY or ORDER BY item that is a whole
+    /// number too large for an integer (`ORDER BY 99999999999999999999`) is
+    /// bean-query's `invalid GROUP-BY column index` / `invalid ORDER-BY
+    /// column index`: an integer literal there, of any size, is a column
+    /// index, but here one past `i64` parses as a decimal, which the index
+    /// checks never saw, so the ORDER BY ran unsorted and the GROUP BY was
+    /// refused as a missing target (#3626).
+    ///
     /// The types are judged against the row source's column types; a
     /// created table's columns are typed by its rows, so none is known
     /// there, but its literals still are. `check_group_by_coverage` repeats
@@ -414,6 +422,16 @@ impl Executor<'_> {
     /// The first of these, see [`super::evaluation::check_static_types`],
     /// [`Self::refuse_mixed_target`] and the aggregate refusals.
     fn check_compile_errors(query: &SelectQuery) -> Result<(), QueryError> {
+        for item in query.group_by.iter().flatten() {
+            if let Some(index) = Self::index_beyond_i64(item) {
+                return Err(QueryError::GroupByInvalidIndex(index));
+            }
+        }
+        for spec in query.order_by.iter().flatten() {
+            if let Some(index) = Self::index_beyond_i64(&spec.expr) {
+                return Err(QueryError::OrderByInvalidIndex(index));
+            }
+        }
         let columns = super::evaluation::ColumnTypes::of(query.from.as_ref())
             .unwrap_or(super::evaluation::ColumnTypes::Table(&[]));
         let check = |exprs: &mut dyn Iterator<Item = &Expr>| {
@@ -457,6 +475,23 @@ impl Executor<'_> {
                 .chain(query.order_by.iter().flatten().map(|o| &o.expr))
                 .chain(query.pivot_by.iter().flatten()),
         )
+    }
+
+    /// The text of `expr` when it is a number literal written as a whole
+    /// number (no fractional digits) that `i64` cannot hold: an integer
+    /// literal to bean-query, so a column index where it is a GROUP BY or
+    /// ORDER BY item. One that fits is a [`Literal::Integer`](crate::ast::Literal::Integer)
+    /// already.
+    fn index_beyond_i64(expr: &Expr) -> Option<String> {
+        use rust_decimal::prelude::ToPrimitive;
+        match expr {
+            Expr::Literal(crate::ast::Literal::Number(n))
+                if n.scale() == 0 && n.to_i64().is_none() =>
+            {
+                Some(n.to_string())
+            }
+            _ => None,
+        }
     }
 
     /// `having` with each column it reads as an alias replaced by the
@@ -2207,7 +2242,9 @@ impl Executor<'_> {
                 let value = self.evaluate_literal_expr(&unary.operand)?;
                 match unary.op {
                     UnaryOperator::Neg => match value {
-                        Value::Number(n) => Ok(Value::Number(-n)),
+                        // Python's sign rule for a zero, as the evaluator's
+                        // `-` (#3626).
+                        Value::Number(n) => Ok(Value::Number(rustledger_core::negate_python(n))),
                         Value::Integer(i) => Ok(Value::Integer(-i)),
                         _ => Err(QueryError::Type(
                             "cannot negate non-numeric value".to_string(),

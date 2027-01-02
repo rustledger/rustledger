@@ -2569,14 +2569,17 @@ impl<'a> Executor<'a> {
             // `-Position` does, and an inventory negates each position.
             "NEG" => {
                 Self::require_args_count(name_upper, args, 1)?;
+                // Python's sign rule for a zero (`negate_python`):
+                // `neg(0.00)` is `0.00`, as `-Decimal('0.00')` is (#3626).
                 match &args[0] {
-                    Value::Number(n) => Ok(Value::Number(-n)),
+                    Value::Number(n) => Ok(Value::Number(rustledger_core::negate_python(*n))),
                     Value::Integer(i) => Ok(Value::Integer(-i)),
-                    Value::Amount(a) => {
-                        Ok(Value::Amount(Amount::new(-a.number, a.currency.clone())))
-                    }
-                    Value::Position(p) => Ok(Value::Position(Box::new(p.neg()))),
-                    Value::Inventory(inv) => Self::map_inventory(inv, Position::neg),
+                    Value::Amount(a) => Ok(Value::Amount(Amount::new(
+                        rustledger_core::negate_python(a.number),
+                        a.currency.clone(),
+                    ))),
+                    Value::Position(p) => Ok(Value::Position(Box::new(Self::neg_position(p)))),
+                    Value::Inventory(inv) => Self::map_inventory(inv, Self::neg_position),
                     Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
                         "NEG expects a number, amount, position or inventory".to_string(),
@@ -3596,6 +3599,15 @@ impl<'a> Executor<'a> {
     /// The result is built with [`Inventory::add`], so a lot's exact `{{T}}`
     /// total (#2425) is not carried over; `units × per-unit` stands in for it,
     /// as it does after [`Inventory::merge`].
+    /// `-position` with Python's sign rule for zero units (`negate_python`),
+    /// as beancount's `Position.__neg__` negates a `Decimal`: the units of a
+    /// zero position stay `0.00`, not `-0.00` (#3626). The cost is kept.
+    fn neg_position(p: &Position) -> Position {
+        let mut negated = p.neg();
+        negated.units.number = rustledger_core::negate_python(p.units.number);
+        negated
+    }
+
     fn map_inventory(
         inv: &Inventory,
         f: impl Fn(&Position) -> Position,

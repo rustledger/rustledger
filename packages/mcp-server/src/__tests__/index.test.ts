@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { initSync } from '@rustledger/wasm';
 import * as rustledger from '@rustledger/wasm';
 import { handleToolCall } from '../handlers.js';
-import { validateArgs, formatErrors, formatValidation, fatalErrors, formatQueryResult, queryResponse, formatCell, textResponse, errorResponse, jsonResponse, collectLedgerFiles, withIncludedContext, includeGlobMatches } from '../helpers.js';
+import { validateArgs, formatErrors, formatValidation, fatalErrors, formatQueryResult, queryResponse, formatCell, textResponse, errorResponse, jsonResponse, collectLedgerFiles, diskLedgerHost, withIncludedContext, includeGlobMatches } from '../helpers.js';
 import { TOOLS } from '../tools.js';
 import { RESOURCES, getResourceContents } from '../resources.js';
 import { PROMPTS, getPrompt } from '../prompts.js';
@@ -1512,6 +1512,43 @@ include "transactions.beancount"
       // Should report the missing account error
       expect(result.content[0].text).toContain('error');
     });
+  });
+});
+
+describe('diskLedgerHost', () => {
+  // The host `validate_file` and `query_file` hand the loader. It answers
+  // for any file under the ledger, not only the ones it includes, so a
+  // `document` directive's file is found (#3621); with a file map of the
+  // ledger's own files every `document` was E8001.
+  let tempDir: string;
+
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-host-'));
+    fs.mkdirSync(path.join(tempDir, 'books/docs'), { recursive: true });
+    fs.writeFileSync(path.join(tempDir, 'books/main.beancount'), '2024-01-01 open Assets:Bank\n');
+    fs.writeFileSync(path.join(tempDir, 'books/docs/stmt.pdf'), '%PDF');
+  });
+  afterAll(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('keys the entry relative to its own directory', () => {
+    const { entry } = diskLedgerHost(path.join(tempDir, 'books/main.beancount'));
+    expect(entry).toBe('main.beancount');
+  });
+
+  it('answers exists for a document next to the ledger, and not for a missing one', () => {
+    const { host } = diskLedgerHost(path.join(tempDir, 'books/main.beancount'));
+    expect(host.exists('docs/stmt.pdf')).toBe(true);
+    expect(host.exists('docs/missing.pdf')).toBe(false);
+    expect(host.exists(path.join(tempDir, 'books/docs/stmt.pdf'))).toBe(true);
+  });
+
+  it('reads a missing file as null and throws, with its code, on one it cannot read', () => {
+    const { host } = diskLedgerHost(path.join(tempDir, 'books/main.beancount'));
+    expect(host.readFile('main.beancount')).toContain('Assets:Bank');
+    expect(host.readFile('nope.beancount')).toBeNull();
+    expect(() => host.readFile('docs')).toThrow(expect.objectContaining({ code: 'EISDIR' }));
   });
 });
 

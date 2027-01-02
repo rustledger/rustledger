@@ -184,31 +184,47 @@ const ALLOWED: &[Allowed] = &[
                  which read no directory.",
     },
     Allowed {
-        surfaces: &[
-            &[
-                "wasm validateSource",
-                "wasm ParsedLedger",
-                "wasm ParsedLedger fromCache",
-                "ffi validate",
-            ],
-            VFS,
-        ],
+        surfaces: &[&["ffi validate"]],
         check: &[],
         surface: &[(DOC_EXPLICIT, "E8001", 9)],
-        reason: "No disk: a relative `document` path resolves next to the ledger's \
-                 file, and these surfaces are given no file on disk to resolve it \
-                 against (`ffi load` is, by its `filename`, and agrees).",
+        reason: "No file: a relative `document` path resolves next to the ledger's \
+                 file, and `validate` is given a source and no filename to resolve it \
+                 against, so the path is reported missing rather than looked up in the \
+                 working directory (#2650; `ffi load` is given a `filename`, and \
+                 agrees). The file-map surfaces resolve it next to the entry's key and \
+                 find it in the map, and the WASM source-string surfaces do not look \
+                 for documents (below).",
     },
     Allowed {
-        surfaces: &[
-            &[
-                "wasm validateSource",
-                "wasm ParsedLedger",
-                "wasm ParsedLedger fromCache",
-                "ffi validate",
-            ],
-            VFS,
+        surfaces: &[&[
+            "wasm validateSource",
+            "wasm ParsedLedger",
+            "wasm ParsedLedger fromCache",
+        ]],
+        check: &[
+            (UC_DOC_MISSING_FILE, "E8001", 2),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
+            (LIMA_FULL, "E8001", 88),
+            (LIMA_DOC_LINKS, "E8001", 1),
+            (LIMA_DOC_NO_TAGS_LINKS, "E8001", 1),
+            (LIMA_DOC_TAGS, "E8001", 2),
+            (LIMA_GRAMMAR_DOCUMENT, "E8001", 2),
+            (LIMA_METADATA_OTHER, "E8001", 22),
+            (LIMA_ENTRY_DOCUMENT, "E8001", 1),
+            (SYNTAX_EDGE_CASES, "E8001", 298),
         ],
+        surface: &[],
+        reason: "No filesystem: a WASM source string comes with no file to resolve a \
+                 `document` path next to and no disk to look it up on (on \
+                 wasm32-unknown-unknown every lookup answers no), so these surfaces \
+                 do not look for documents, rather than report every existing one \
+                 missing (#3621). `validateWithHost` asks its host, and the file-map \
+                 surfaces their map.",
+    },
+    Allowed {
+        surfaces: &[&["ffi validate"], VFS],
         check: &[
             (UC_DOC_MISSING_FILE, "E8001", 2),
             (FAVA_EXAMPLE, "E8001", 80),
@@ -367,6 +383,17 @@ const DOC_DISCOVERY_UNKNOWN: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_unknown.beancount";
 const DOC_EXPLICIT: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_with_explicit.beancount";
+// `document` directives naming a file that does not exist, most by an
+// absolute path (`/statement.pdf`).
+const LIMA_DOC_LINKS: &str = "tests/fixtures/lima-tests/Document.DocumentLinks.beancount";
+const LIMA_DOC_NO_TAGS_LINKS: &str =
+    "tests/fixtures/lima-tests/Document.DocumentNoTagsLinks.beancount";
+const LIMA_DOC_TAGS: &str = "tests/fixtures/lima-tests/Document.DocumentTags.beancount";
+const LIMA_GRAMMAR_DOCUMENT: &str =
+    "tests/fixtures/lima-tests/LexerAndParserErrors.GrammarExceptionsDocument.beancount";
+const LIMA_METADATA_OTHER: &str = "tests/fixtures/lima-tests/MetaData.MetadataOther.beancount";
+const LIMA_ENTRY_DOCUMENT: &str = "tests/fixtures/lima-tests/ParserEntryTypes.Document.beancount";
+const SYNTAX_EDGE_CASES: &str = "tests/fixtures/syntax-edge-cases.beancount";
 const OPTION_LIST: &str = "tests/fixtures/lima-tests/ParserOptions.OptionListValue.beancount";
 const PATH_TRAVERSAL: &str = "crates/rustledger-loader/tests/fixtures/path_traversal.beancount";
 const CYCLE_A: &str = "crates/rustledger-loader/tests/fixtures/cycle_a.beancount";

@@ -982,7 +982,12 @@ pub fn process(raw: LoadResult, options: &LoadOptions) -> Result<Ledger, Process
     #[cfg(feature = "validation")]
     let validation_session = if options.validate {
         Some(rustledger_validate::ValidationSession::new(
-            build_validation_options(&raw.options, &raw.source_map, effective_booking_method),
+            build_validation_options(
+                &raw.options,
+                &raw.source_map,
+                &raw.filesystem,
+                effective_booking_method,
+            ),
         ))
     } else {
         None
@@ -3357,6 +3362,7 @@ pub fn document_source_dirs(source_map: &SourceMap) -> Vec<std::path::PathBuf> {
 fn build_validation_options(
     file_options: &Options,
     source_map: &SourceMap,
+    filesystem: &std::sync::Arc<dyn crate::FileSystem>,
     default_booking_method: BookingMethod,
 ) -> rustledger_validate::ValidationOptions {
     // A relative `document` path resolves against its own directive's file,
@@ -3372,6 +3378,15 @@ fn build_validation_options(
         // (`resolve_document_path`, #3482) or built resolved (discovery):
         // none is joined onto its file's directory a second time.
         .with_document_paths_resolved(true)
+        // A `document`'s file is looked for where the ledger's files were
+        // read: the disk for `rledger check`, the file map or the host's
+        // callbacks for WASM. `Path::exists` reached past the loader's
+        // filesystem to the process's, which on wasm32-unknown-unknown
+        // answers "no" to every path (#3621).
+        .with_document_exists({
+            let fs = std::sync::Arc::clone(filesystem);
+            rustledger_validate::DocumentExists::new(move |path| fs.exists(path))
+        })
         .with_document_roots(resolve_document_dirs(
             &file_options.documents,
             Some(base_dir),

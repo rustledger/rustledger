@@ -25,7 +25,14 @@ const LISTED: usize = 5;
 
 /// Report `diagnostics`, the importer's own, about rows of `file` (`None`
 /// when the rows are of something else, such as a preprocessor's output).
-pub(super) fn report(diagnostics: &[ImportDiagnostic], file: Option<&Path>, out: &mut Messages) {
+/// `time_zone` is the importer's `time_zone` setting, which decides the
+/// advice the note about omitted times gives.
+pub(super) fn report(
+    diagnostics: &[ImportDiagnostic],
+    file: Option<&Path>,
+    time_zone: Option<&str>,
+    out: &mut Messages,
+) {
     let mut summarized: Vec<ImportCode> = Vec::new();
     for diagnostic in diagnostics {
         let code = diagnostic.code;
@@ -41,7 +48,7 @@ pub(super) fn report(diagnostics: &[ImportDiagnostic], file: Option<&Path>, out:
         }
         summarized.push(code);
         let group: Vec<&ImportDiagnostic> = diagnostics.iter().filter(|d| d.code == code).collect();
-        let line = summary(code, &group);
+        let line = summary(code, &group, time_zone);
         out.emit_group(group.iter().map(|d| record(d, file)).collect(), line);
     }
 }
@@ -73,8 +80,9 @@ fn record(diagnostic: &ImportDiagnostic, file: Option<&Path>) -> Diagnostic {
 }
 
 /// The one terminal line for a group of diagnostics with `code`:
-/// `note: skipped 3 zero-amount rows (4, 9, 12); …`.
-fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
+/// `note: skipped 3 zero-amount rows (4, 9, 12); …`. `time_zone` as in
+/// [`report`].
+fn summary(code: ImportCode, group: &[&ImportDiagnostic], time_zone: Option<&str>) -> String {
     let n = group.len();
     // Rows of a CSV, transactions of a statement.
     let transactions = matches!(
@@ -103,11 +111,23 @@ fn summary(code: ImportCode, group: &[&ImportDiagnostic]) -> String {
              `transaction_id_column` should name a column that is unique per transaction, \
              or `extract --existing` may match the wrong rows"
         ),
-        ImportCode::TimeOmitted => format!(
-            "note: kept only the date of {n} {noun}{list} whose time could not be written \
-             (TIME_OMITTED); each diagnostic says why. Set `time_zone` on the importer \
-             for a time with no offset, or read an offset (`%:z`, or `date_format = \"rfc3339\"`)"
-        ),
+        // With a `time_zone` set, a time with no offset was read in it, so
+        // the advice to set one would be wrong: what is left is a local time
+        // that is not one instant there (a DST gap or fold), which only an
+        // offset in the cell can settle (#3626).
+        ImportCode::TimeOmitted => match time_zone {
+            None => format!(
+                "note: kept only the date of {n} {noun}{list} whose time could not be written \
+                 (TIME_OMITTED); each diagnostic says why. Set `time_zone` on the importer \
+                 for a time with no offset, or read an offset (`%:z`, or `date_format = \"rfc3339\"`)"
+            ),
+            Some(zone) => format!(
+                "note: kept only the date of {n} {noun}{list} whose time could not be written \
+                 (TIME_OMITTED); each diagnostic says why. A local time that is not one instant \
+                 in `{zone}` (a DST gap or fold) needs an offset in the file: read it \
+                 (`%:z`, or `date_format = \"rfc3339\"`)"
+            ),
+        },
         other => format!("note: skipped {n} {noun} ({}){list}", other.code()),
     }
 }
@@ -140,10 +160,15 @@ mod tests {
     }
 
     fn terminal(diagnostics: &[ImportDiagnostic]) -> String {
+        terminal_in(diagnostics, None)
+    }
+
+    fn terminal_in(diagnostics: &[ImportDiagnostic], time_zone: Option<&str>) -> String {
         let mut err = Vec::new();
         report(
             diagnostics,
             Some(Path::new("bank.csv")),
+            time_zone,
             &mut Messages::new(&mut err, None),
         );
         String::from_utf8(err).unwrap()
@@ -184,6 +209,20 @@ mod tests {
         );
     }
 
+    /// With `time_zone` set, the note does not tell the user to set it
+    /// (#3626): the times left out are local times in a DST gap or fold.
+    #[test]
+    fn test_report_omitted_times_with_a_time_zone() {
+        let diagnostics = [skipped(ImportCode::TimeOmitted, 2)];
+        assert_eq!(
+            terminal_in(&diagnostics, Some("Europe/Berlin")),
+            "note: kept only the date of 1 row (2) whose time could not be written \
+             (TIME_OMITTED); each diagnostic says why. A local time that is not one instant \
+             in `Europe/Berlin` (a DST gap or fold) needs an offset in the file: read it \
+             (`%:z`, or `date_format = \"rfc3339\"`)\n"
+        );
+    }
+
     #[test]
     fn test_report_lists_the_first_few_rows() {
         let diagnostics: Vec<ImportDiagnostic> =
@@ -219,6 +258,7 @@ mod tests {
         report(
             &diagnostics,
             Some(Path::new("bank.csv")),
+            None,
             &mut Messages::new(&mut err, Some(&mut sink)),
         );
         assert!(err.is_empty());
@@ -267,6 +307,7 @@ mod tests {
         let mut sink = CollectedDiagnostics::default();
         report(
             &[skipped(ImportCode::ZeroAmount, 4)],
+            None,
             None,
             &mut Messages::new(&mut err, Some(&mut sink)),
         );

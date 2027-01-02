@@ -778,6 +778,10 @@ pub fn validate_file_map(
 ///   symlinks (and, on a case-insensitive filesystem, case) gets a file
 ///   reached two ways loaded ONCE, without the caller having to know that
 ///   include graphs can contain diamonds.
+/// - `exists(path) => boolean` — optional. Asked whether each `document`
+///   directive's file exists (a missing one is E8001, as in `rledger check`);
+///   a throw means no. Without it, a file exists when `readFile` returns its
+///   contents (#3621).
 ///
 /// # Why this exists alongside `validateMultiFile`
 ///

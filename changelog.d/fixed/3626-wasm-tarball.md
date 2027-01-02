@@ -1,0 +1,1 @@
+- **The `rustledger-wasm-vX.tar.gz` release asset holds only the WASM package**: it also contained the FFI component `.wasm`, which is a separate release asset of its own (#3626).

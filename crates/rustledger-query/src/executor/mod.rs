@@ -1339,7 +1339,15 @@ impl<'a> Executor<'a> {
     /// - [`QueryError::Evaluation`] - General expression evaluation error
     pub fn execute(&mut self, query: &Query) -> Result<QueryResult, QueryError> {
         match query {
-            Query::Select(select) => self.execute_select(select),
+            Query::Select(select) => {
+                let mut result = self.execute_select(select)?;
+                if let Some(types) = evaluation::target_types(select)
+                    && types.len() == result.columns.len()
+                {
+                    result.column_types = types;
+                }
+                Ok(result)
+            }
             Query::Journal(journal) => self.execute_journal(journal),
             Query::Balances(balances) => self.execute_balances(balances),
             Query::Print(print) => self.execute_print(print),
@@ -2569,14 +2577,17 @@ impl<'a> Executor<'a> {
             // `-Position` does, and an inventory negates each position.
             "NEG" => {
                 Self::require_args_count(name_upper, args, 1)?;
+                // Python's sign rule for a zero (`negate_python`):
+                // `neg(0.00)` is `0.00`, as `-Decimal('0.00')` is (#3626).
                 match &args[0] {
-                    Value::Number(n) => Ok(Value::Number(-n)),
+                    Value::Number(n) => Ok(Value::Number(rustledger_core::negate_python(*n))),
                     Value::Integer(i) => Ok(Value::Integer(-i)),
-                    Value::Amount(a) => {
-                        Ok(Value::Amount(Amount::new(-a.number, a.currency.clone())))
-                    }
-                    Value::Position(p) => Ok(Value::Position(Box::new(p.neg()))),
-                    Value::Inventory(inv) => Self::map_inventory(inv, Position::neg),
+                    Value::Amount(a) => Ok(Value::Amount(Amount::new(
+                        rustledger_core::negate_python(a.number),
+                        a.currency.clone(),
+                    ))),
+                    Value::Position(p) => Ok(Value::Position(Box::new(Self::neg_position(p)))),
+                    Value::Inventory(inv) => Self::map_inventory(inv, Self::neg_position),
                     Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
                         "NEG expects a number, amount, position or inventory".to_string(),
@@ -2956,18 +2967,15 @@ impl<'a> Executor<'a> {
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
                             }
                         }
-                        // If result has single currency matching target, return as Amount
-                        // If result is empty, return zero in target currency (issue #586)
-                        let positions: Vec<&Position> = result.positions().collect();
-                        if positions.is_empty() {
-                            Ok(Value::Amount(Amount::new(Decimal::ZERO, &target_currency)))
-                        } else if positions.len() == 1
-                            && positions[0].units.currency == target_currency
-                        {
-                            Ok(Value::Amount(positions[0].units.clone()))
-                        } else {
-                            Ok(Value::Inventory(std::sync::Arc::new(result)))
-                        }
+                        // Always an inventory, as bean-query's `convert(inventory,
+                        // str)` is and as `function_type` types it: one position
+                        // in the target currency is not collapsed to an amount,
+                        // and an empty inventory stays empty (an empty cell, as
+                        // bean-query prints it), not `0 <currency>` (#3622). The
+                        // `0 <currency>` came with #586, for a downstream tool
+                        // that read a currency from every cell of the column; the
+                        // NULL half of that change was undone by #3247.
+                        Ok(Value::Inventory(std::sync::Arc::new(result)))
                     }
                     Value::Number(n) => Ok(Value::Amount(Amount::new(*n, &target_currency))),
                     Value::String(s) => {
@@ -3596,6 +3604,15 @@ impl<'a> Executor<'a> {
     /// The result is built with [`Inventory::add`], so a lot's exact `{{T}}`
     /// total (#2425) is not carried over; `units × per-unit` stands in for it,
     /// as it does after [`Inventory::merge`].
+    /// `-position` with Python's sign rule for zero units (`negate_python`),
+    /// as beancount's `Position.__neg__` negates a `Decimal`: the units of a
+    /// zero position stay `0.00`, not `-0.00` (#3626). The cost is kept.
+    fn neg_position(p: &Position) -> Position {
+        let mut negated = p.neg();
+        negated.units.number = rustledger_core::negate_python(p.units.number);
+        negated
+    }
+
     fn map_inventory(
         inv: &Inventory,
         f: impl Fn(&Position) -> Position,

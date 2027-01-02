@@ -236,3 +236,31 @@ fn test_wrong_toml_type_for_debit_column_is_an_error() {
         "{err}"
     );
 }
+
+/// #3626: a non-ASCII `delimiter` in an entry is refused when the entry is
+/// built, and a config built around the builder is refused by the importer
+/// itself, before any row is read, instead of splitting on a truncated byte.
+#[test]
+fn test_non_ascii_delimiter_is_refused() {
+    let entry = ImporterEntry::from_toml_str(
+        "name = \"t\"\naccount = \"Assets:Bank\"\ncurrency = \"USD\"\n\
+         delimiter = \"§\"\ndate_column = 0\nnarration_column = 1\namount_column = 2\n",
+    )
+    .unwrap();
+    let err = build_config_from_entry(&entry).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("invalid delimiter '§'"),
+        "{err:#}"
+    );
+
+    let mut config = config("date_column = 0\nnarration_column = 1\namount_column = 2\n");
+    let ImporterType::Csv(csv_config) = &mut config.importer_type;
+    csv_config.delimiter = '€';
+    let err = CsvImporter
+        .extract_string("Date€Desc€Amount\n2024-01-15€Coffee€-5.00\n", &config)
+        .unwrap_err();
+    assert!(
+        err.to_string().starts_with("invalid delimiter '€'"),
+        "{err:#}"
+    );
+}

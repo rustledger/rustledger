@@ -11,10 +11,13 @@ resolver = "3"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Use the official types crate for compatibility
-rustledger-plugin-types = { path = "../../crates/rustledger-plugin-types" }
-# MessagePack for serialization (matching the host)
-rmp-serde = "1.1"
+# The `guest` feature provides `wasm_plugin_main!`, which generates the
+# exports the host requires (`alloc`, `process`, and the
+# `__rustledger_abi_version` check) and does the MessagePack encoding.
+# Path-dep so the example always tracks the host's ABI. Outside this
+# repository, depend on the release matching your rledger instead:
+#   rustledger-plugin-types = { version = "0.26", features = ["guest"] }
+rustledger-plugin-types = { path = "../../crates/rustledger-plugin-types", features = ["guest"] }
 
 [profile.release]
 opt-level = "s"

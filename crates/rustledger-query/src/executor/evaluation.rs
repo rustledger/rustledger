@@ -249,7 +249,11 @@ impl Executor<'_> {
         for (k, v) in &augmented {
             meta_obj.insert(k.to_string(), Self::meta_value_to_value(Some(v)));
         }
-        obj.insert("meta".to_string(), Value::Object(Box::new(meta_obj)));
+        // A `TableMeta`: bean-query types `entry.meta` `Metadata`, the
+        // per-type tables' `meta` type, so its cell leaves out `filename`,
+        // `lineno` and `__*` keys (`{'tk': True}`) while a subscript, `IN`
+        // and `str()` read them (#3626, as #3517 for `#transactions.meta`).
+        obj.insert("meta".to_string(), Value::TableMeta(Box::new(meta_obj)));
         // bean-query's `Transaction` structure adds `accounts`, the set of
         // the postings' accounts; without it `entry.accounts` was NULL
         // (#2702).
@@ -885,6 +889,39 @@ fn static_type_of(expr: &Expr, typing: &Typing<'_, '_>) -> Option<&'static str> 
         Expr::Function(_) => comparison_type(expr, typing),
         _ => None,
     }
+}
+
+/// The static type of each of `query`'s targets, as bean-query's compiler
+/// gives it ([`comparison_type`]): `object` for a metadata value, `inventory`
+/// for `convert(sum(position), 'USD')`, `None` where it is not known before
+/// any row is read. `None` for the whole query when its columns are not its
+/// targets one for one: a `*` target, or a `PIVOT BY`.
+///
+/// What the text and CSV writers pick each column's renderer by, as
+/// bean-query picks it by the column's type, not by its first value's
+/// (#3622).
+pub(super) fn target_types(query: &crate::ast::SelectQuery) -> Option<Vec<Option<&'static str>>> {
+    if query.pivot_by.is_some()
+        || query
+            .targets
+            .iter()
+            .any(|target| matches!(target.expr, Expr::Wildcard))
+    {
+        return None;
+    }
+    let columns = ColumnTypes::of(query.from.as_ref()).unwrap_or(ColumnTypes::Table(&[]));
+    let memo = TypeMemo::default();
+    let typing = Typing {
+        columns: &columns,
+        memo: &memo,
+    };
+    Some(
+        query
+            .targets
+            .iter()
+            .map(|target| comparison_type(&target.expr, &typing))
+            .collect(),
+    )
 }
 
 /// Refuse an attribute its structured operand does not have, before any

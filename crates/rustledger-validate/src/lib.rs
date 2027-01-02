@@ -203,6 +203,18 @@ pub struct ValidationOptions {
     /// Off (the default) for a caller handing the validator directives as
     /// parsed, whose relative paths it resolves itself.
     pub document_paths_resolved: bool,
+    /// Asks whether the file at a resolved `document` path exists: the
+    /// filesystem the ledger was loaded from, which is not always the
+    /// process's. `None` asks the process's own filesystem
+    /// ([`std::path::Path::exists`]), right for a caller on a real disk.
+    ///
+    /// The loader sets it to its `FileSystem`'s `exists`, so a file map, or
+    /// the host callbacks of `validateWithHost`, is asked, not the disk
+    /// (#3621): on `wasm32-unknown-unknown`, `Path::exists` is always false,
+    /// and every existing document was reported missing (E8001). A surface
+    /// with no filesystem at all (a WASM source string) does not look for
+    /// documents ([`Self::check_documents`] off) rather than answer for one.
+    pub document_exists: Option<DocumentExists>,
     /// Valid account type prefixes (from options like `name_assets`, `name_liabilities`, etc.).
     /// Defaults to `["Assets", "Liabilities", "Equity", "Income", "Expenses"]`.
     pub account_types: Vec<String>,
@@ -267,6 +279,31 @@ pub struct ValidationOptions {
     /// `pad`, `balance` or `document` names, a balance's currency against
     /// its account's, and duplicate balance assertions (E2006).
     pub builtin_plugins: rustledger_core::BuiltinPlugins,
+}
+
+/// Answers whether a file exists at a resolved `document` path; see
+/// [`ValidationOptions::document_exists`].
+#[derive(Clone)]
+pub struct DocumentExists(std::sync::Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>);
+
+impl DocumentExists {
+    /// Look documents up with `exists`, typically a loader filesystem's
+    /// `exists`.
+    pub fn new(exists: impl Fn(&std::path::Path) -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(exists))
+    }
+
+    /// Whether a file exists at `path`.
+    #[must_use]
+    pub fn exists(&self, path: &std::path::Path) -> bool {
+        (self.0)(path)
+    }
+}
+
+impl std::fmt::Debug for DocumentExists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DocumentExists(..)")
+    }
 }
 
 /// A located directive's place in beancount's entry order from its file id
@@ -430,6 +467,7 @@ impl Default for ValidationOptions {
             document_source_dirs: Vec::new(),
             document_roots: Vec::new(),
             document_paths_resolved: false,
+            document_exists: None,
             account_types: vec![
                 "Assets".to_string(),
                 "Liabilities".to_string(),
@@ -525,6 +563,23 @@ impl ValidationOptions {
     pub const fn with_document_paths_resolved(mut self, resolved: bool) -> Self {
         self.document_paths_resolved = resolved;
         self
+    }
+
+    /// Set how a resolved `document` path is looked up (see
+    /// [`ValidationOptions::document_exists`]).
+    #[must_use]
+    pub fn with_document_exists(mut self, exists: DocumentExists) -> Self {
+        self.document_exists = Some(exists);
+        self
+    }
+
+    /// Whether the file at a resolved `document` path exists, asked of
+    /// [`Self::document_exists`] when set, else of the process's filesystem.
+    #[must_use]
+    pub fn document_file_exists_at(&self, path: &std::path::Path) -> bool {
+        self.document_exists
+            .as_ref()
+            .map_or_else(|| path.exists(), |exists| exists.exists(path))
     }
 
     /// Set whether to infer tolerance from cost.
@@ -1717,8 +1772,14 @@ fn build_document_exists_cache<'a, D: ValidatableDirective>(
 /// Resolve whether a `document` directive's file exists, using one rule
 /// shared by the pre-pass cache and the validator (see
 /// [`resolve_document_path`]). A path that cannot be resolved does not exist.
+///
+/// The file is looked for on the filesystem the ledger came from
+/// ([`ValidationOptions::document_exists`]), never by reaching past it to the
+/// process's: on `wasm32-unknown-unknown` that answers "no" to every path,
+/// which reported every existing document missing in WASM (#3621).
 fn document_file_exists(path: &str, file_id: Option<u16>, options: &ValidationOptions) -> bool {
-    resolve_document_path(path, file_id, options).is_some_and(|p| p.exists())
+    resolve_document_path(path, file_id, options)
+        .is_some_and(|p| options.document_file_exists_at(&p))
 }
 
 /// The directory a relative `document` path in `file_id`'s file resolves
@@ -1828,7 +1889,14 @@ pub(crate) fn document_hint(
         .document_roots
         .iter()
         .map(|root| lexical(&root.join(&doc_path)))
-        .find(|candidate| candidate.is_file())?;
+        // The same filesystem the document was looked for on; the process's
+        // own, a file rather than a directory, when none was given.
+        .find(|candidate| {
+            options
+                .document_exists
+                .as_ref()
+                .map_or_else(|| candidate.is_file(), |exists| exists.exists(candidate))
+        })?;
     let suggested = relative_from(&dir, &found);
     Some(format!(
         "a file with that name is in {suggested}; document paths are relative to the file \
@@ -3055,6 +3123,54 @@ mod tests {
         assert!(
             !errors.iter().any(|e| e.code == ErrorCode::DocumentNotFound),
             "Should not report missing document when disabled"
+        );
+    }
+
+    /// #3621: the file is looked for where `document_exists` says, not on
+    /// the process's disk, and the resolved path is what it is asked.
+    #[test]
+    fn test_validate_document_exists_asks_the_injected_filesystem() {
+        let directives = vec![
+            Directive::Open(Open::new(date(2024, 1, 1), "Assets:Bank")),
+            Directive::Document(Document {
+                date: date(2024, 1, 15),
+                account: "Assets:Bank".into(),
+                path: "docs/stmt.pdf".to_string(),
+                tags: Default::default(),
+                links: Default::default(),
+                meta: Default::default(),
+            }),
+        ];
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let on = |answer: bool| {
+            let asked = std::sync::Arc::clone(&asked);
+            ValidationOptions::default()
+                .with_document_base("books")
+                .with_document_exists(DocumentExists::new(move |p| {
+                    asked.lock().unwrap().push(p.to_path_buf());
+                    answer
+                }))
+        };
+
+        // Not on this disk, but the filesystem has it.
+        let errors = validate_with_options(&directives, on(true));
+        assert!(
+            !errors.iter().any(|e| e.code == ErrorCode::DocumentNotFound),
+            "{errors:?}"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![std::path::Path::new("books").join("docs/stmt.pdf")]
+        );
+
+        let errors = validate_with_options(&directives, on(false));
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|e| e.code == ErrorCode::DocumentNotFound)
+                .count(),
+            1,
+            "{errors:?}"
         );
     }
 

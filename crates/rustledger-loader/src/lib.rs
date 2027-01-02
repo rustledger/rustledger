@@ -481,6 +481,11 @@ pub struct LoadResult {
     /// Empty (`DisplayContext::default()`) when the load was asked not to
     /// build it ([`Loader::with_display_context`]).
     pub display_context: DisplayContext,
+    /// The filesystem the files were read from, for the checks that look at
+    /// more files after the load: [`process`](fn@crate::process) asks it
+    /// whether each `document` directive's file exists, so an in-memory load
+    /// or a host's callbacks answer, not the process's disk (#3621).
+    pub filesystem: std::sync::Arc<dyn FileSystem>,
 }
 
 impl LoadResult {
@@ -789,8 +794,9 @@ pub struct Loader {
     root_dir: Option<PathBuf>,
     /// Whether to enforce path traversal protection.
     enforce_path_security: bool,
-    /// Filesystem abstraction for reading files.
-    fs: Box<dyn FileSystem>,
+    /// Filesystem abstraction for reading files. Shared, so the load can
+    /// hand it on ([`LoadResult::filesystem`]).
+    fs: std::sync::Arc<dyn FileSystem>,
     /// The directives beancount's grammar discards, as (file id, span
     /// start), left out of the loaded directives once the display context
     /// has sampled their numbers (see `load`).
@@ -808,7 +814,7 @@ impl Default for Loader {
             include_stack_set: HashSet::new(),
             root_dir: None,
             enforce_path_security: false,
-            fs: Box::new(DiskFileSystem),
+            fs: std::sync::Arc::new(DiskFileSystem),
             dropped: HashSet::new(),
             display_context: true,
         }
@@ -869,7 +875,7 @@ impl Loader {
     /// ```
     #[must_use]
     pub fn with_filesystem(mut self, fs: Box<dyn FileSystem>) -> Self {
-        self.fs = fs;
+        self.fs = std::sync::Arc::from(fs);
         self
     }
 
@@ -1047,6 +1053,7 @@ impl Loader {
             source_map,
             errors,
             display_context,
+            filesystem: std::sync::Arc::clone(&self.fs),
         })
     }
 

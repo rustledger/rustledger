@@ -38,7 +38,7 @@ const SKIP_MARKER: &str = "Skipping: bean-query not available";
 const BEAN_QUERY_VERSION: &str = "beanquery 0.2.0, beancount 3.2.3";
 
 /// The ledgers, under `tests/fixtures/query_text_layout/`.
-const LEDGERS: &[&str] = &["broker", "mixed", "precision", "wide_scale"];
+const LEDGERS: &[&str] = &["broker", "metadata", "mixed", "precision", "wide_scale"];
 
 /// The queries, run on every ledger.
 ///
@@ -48,7 +48,11 @@ const LEDGERS: &[&str] = &["broker", "mixed", "precision", "wide_scale"];
 /// negative zero, `display_precision`, naked numbers at different scales,
 /// integers (right-aligned), booleans, dates, sets, NULLs, long and empty
 /// strings, non-ASCII text, headers cut to a narrow column, an empty result,
-/// aggregates, and the `JOURNAL` / `BALANCES` shorthands.
+/// aggregates, and the `JOURNAL` / `BALANCES` shorthands; metadata columns
+/// holding values of every type (bean-query's `object` type, rendered by the
+/// column's type rather than its first value's, #3622), and `convert` of an
+/// inventory, which stays an inventory whether it holds one position, two or
+/// none (#3622).
 const QUERIES: &[&str] = &[
     "SELECT account, position ORDER BY date, account, currency, number",
     "SELECT account, position, cost(position), units(position) ORDER BY date, account, currency, number",
@@ -83,6 +87,11 @@ const QUERIES: &[&str] = &[
     "SELECT str(number), currency ORDER BY currency, number",
     "SELECT DISTINCT currency ORDER BY currency",
     "SELECT * FROM #prices",
+    "SELECT date, entry_meta('nn') AS n ORDER BY date, account, currency, number",
+    "SELECT meta('pm'), any_meta('nn'), entry_meta('lineno') AS l, account ORDER BY date, account, currency, number",
+    "SELECT n, d FROM (SELECT entry_meta('nn') AS n, date AS d) ORDER BY d",
+    "SELECT account, convert(sum(position), 'USD') AS c, sum(position) AS s GROUP BY account ORDER BY account",
+    "SELECT convert(sum(position), 'USD') AS c WHERE account = 'Assets:Empty' GROUP BY account",
     "BALANCES",
     "BALANCES AT cost",
     "JOURNAL 'Assets'",

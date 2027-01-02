@@ -1,0 +1,17 @@
+; A ledger that loads this template plugin. Build the plugin first:
+;   cargo build --target wasm32-unknown-unknown --release
+; then: rledger check example.beancount
+;
+; Expected: no errors, and every transaction tagged #processed
+; (rledger query example.beancount "SELECT narration, tags").
+; Checked in CI (the Regression Tests job, scripts/test-regressions.sh):
+; ASSERT: no_errors
+; ASSERT: query "SELECT narration WHERE 'processed' IN tags" row_count == 2
+plugin "target/wasm32-unknown-unknown/release/example_plugin.wasm"
+
+2024-01-01 open Assets:Bank USD
+2024-01-01 open Expenses:Food USD
+
+2024-01-15 * "Coffee Shop" "Morning coffee"
+  Expenses:Food  5.00 USD
+  Assets:Bank   -5.00 USD

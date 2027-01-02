@@ -27,8 +27,10 @@ WASM plugins let you extend rustledger without modifying its source code. You wr
 
 The shortest path to a working plugin is the `wasm_plugin_main!` macro
 in `rustledger-plugin-types` (behind the `guest` feature). It generates
-the `alloc` + `process` exports from a single user function, eliminating
-the ~50 lines of boilerplate the long-form walkthrough below covers.
+the `alloc` + `process` exports and the `__rustledger_abi_version` export
+the host checks from a single user function, eliminating the ~50 lines of
+boilerplate the long-form walkthrough below covers. Every example plugin
+in the repository ([below](#more-examples)) is written this way.
 
 Build against the `rustledger-plugin-types` release that matches the
 `rledger` you run it under: the host checks the plugin's ABI version when it
@@ -55,7 +57,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-rustledger-plugin-types = { version = "0.25", features = ["guest"] }
+rustledger-plugin-types = { version = "0.26", features = ["guest"] }
 
 [profile.release]
 opt-level = "s"
@@ -91,7 +93,7 @@ wasm_plugin_main! {
 Then build and load as in steps 4–5 of the long-form walkthrough below.
 
 > **Invoke the macro once per cdylib crate.** It emits the host-expected
-> `alloc` and `process` exports — two invocations cause a duplicate-symbol
+> `alloc`, `process` and `__rustledger_abi_version` exports — two invocations cause a duplicate-symbol
 > linker error on `wasm32`. Build separate cdylib crates if you need
 > multiple plugins.
 
@@ -174,8 +176,8 @@ struct PluginError {
     severity: String,  // "error" or "warning"
 }
 
-// Directive types - copy these from the wasm-plugin-template or define your own
-// matching the serialization format rustledger uses
+// Directive types - define your own matching the serialization format
+// rustledger uses (or take them from `rustledger-plugin-types`)
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(tag = "type")]
 enum Directive {
@@ -738,6 +740,11 @@ See the rustledger repository for more examples:
 - [`examples/wasm-plugin-currency-check`](https://github.com/rustledger/rustledger/tree/main/examples/wasm-plugin-currency-check) - Currency validation
 - [`examples/wasm-plugin-duplicate-detect`](https://github.com/rustledger/rustledger/tree/main/examples/wasm-plugin-duplicate-detect) - Duplicate detection
 - [`examples/wasm-plugin-template`](https://github.com/rustledger/rustledger/tree/main/examples/wasm-plugin-template) - Starter template
+
+Each is a `wasm_plugin_main!` plugin with an `example.beancount` that loads
+it once built: `rledger check example.beancount` in its directory. CI builds
+every one for `wasm32-unknown-unknown` and checks that its ledger loads it
+and shows its effect.
 
 ## See Also
 

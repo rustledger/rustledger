@@ -1,0 +1,26 @@
+; A ledger that loads this example plugin. Build the plugin first:
+;   cargo build --target wasm32-unknown-unknown --release
+; then: rledger check example.beancount
+;
+; Expected: one "Potential duplicate" warning, for the two identical
+; purchases a day apart; the one ten days later is outside the window.
+; Checked in CI (the Regression Tests job, scripts/test-regressions.sh):
+; ASSERT: no_errors
+; ASSERT: check_stdout contains "Potential duplicate: 'Purchase' on 2024-01-15 and 'Purchase again' on 2024-01-16"
+; ASSERT: check_stdout !contains "Purchase next week"
+plugin "target/wasm32-unknown-unknown/release/duplicate_detect_plugin.wasm" "days=3"
+
+2024-01-01 open Assets:Bank USD
+2024-01-01 open Expenses:Shopping USD
+
+2024-01-15 * "Store" "Purchase"
+  Expenses:Shopping  50.00 USD
+  Assets:Bank       -50.00 USD
+
+2024-01-16 * "Store" "Purchase again"
+  Expenses:Shopping  50.00 USD
+  Assets:Bank       -50.00 USD
+
+2024-01-26 * "Store" "Purchase next week"
+  Expenses:Shopping  50.00 USD
+  Assets:Bank       -50.00 USD

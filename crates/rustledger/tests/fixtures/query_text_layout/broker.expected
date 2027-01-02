@@ -206,6 +206,39 @@ USD
 VTSAX
 X    
 ### QUERY: SELECT * FROM #prices
+### QUERY: SELECT date, entry_meta('nn') AS n ORDER BY date, account, currency, number
+   date     n
+----------  -
+2020-01-02   
+2020-01-02   
+2020-01-03   
+2020-01-03   
+2020-01-04   
+2020-01-04   
+### QUERY: SELECT meta('pm'), any_meta('nn'), entry_meta('lineno') AS l, account ORDER BY date, account, currency, number
+m  a  l      account   
+-  -  --  -------------
+      5   Assets:Broker
+      5   Assets:Cash  
+      8   Assets:Broker
+      8   Assets:Cash  
+      11  Assets:Broker
+      11  Assets:Cash  
+### QUERY: SELECT n, d FROM (SELECT entry_meta('nn') AS n, date AS d) ORDER BY d
+n      d     
+-  ----------
+   2020-01-02
+   2020-01-02
+   2020-01-03
+   2020-01-03
+   2020-01-04
+   2020-01-04
+### QUERY: SELECT account, convert(sum(position), 'USD') AS c, sum(position) AS s GROUP BY account ORDER BY account
+   account                        c                                                              s                                         
+-------------  ----------------------------------------  ----------------------------------------------------------------------------------
+Assets:Broker   0.5 BTC                  10 VTSAX   3 X   0.5 BTC { 30000.00 USD}                  10 VTSAX { 100.00 USD}   3 X { 1.50 USD}
+Assets:Cash              -16004.50 USD                                             -16004.50 USD                                           
+### QUERY: SELECT convert(sum(position), 'USD') AS c WHERE account = 'Assets:Empty' GROUP BY account
 ### QUERY: BALANCES
    account                                      SUM((position))                                  
 -------------  ----------------------------------------------------------------------------------

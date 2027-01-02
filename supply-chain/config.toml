@@ -447,7 +447,7 @@ version = "0.2.192"
 criteria = "safe-to-deploy"
 
 [[exemptions.libmimalloc-sys]]
-version = "0.1.49"
+version = "3.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.libredox]]
@@ -499,7 +499,7 @@ version = "7.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.mimalloc]]
-version = "0.1.52"
+version = "3.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.miniz_oxide]]

@@ -931,9 +931,12 @@ jobs:
       - name: Package WASM for release
         run: |
           VERSION=$ASSET_TAG
-          # WASM files are in artifacts root after merge-multiple
+          # WASM files are in artifacts root after merge-multiple. Only
+          # wasm-pack's module (rustledger_wasm_bg.wasm): a bare *.wasm also
+          # took the FFI component (rustledger-ffi-component-*.wasm), which is
+          # its own release asset (#3626).
           mkdir -p wasm-pkg
-          cp artifacts/*.wasm artifacts/*.js artifacts/*.d.ts artifacts/package.json wasm-pkg/ 2>/dev/null
+          cp artifacts/rustledger_wasm*.wasm artifacts/*.js artifacts/*.d.ts artifacts/package.json wasm-pkg/ 2>/dev/null
           if [ ! -f "wasm-pkg/package.json" ]; then
             echo "Error: wasm-pkg/package.json not found; cannot package WASM artifacts." >&2
             exit 1

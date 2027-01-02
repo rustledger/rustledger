@@ -592,9 +592,20 @@ pub fn run_validation(load: &ProcessedLedger) -> Vec<Error> {
     // ignored `tolerance_multiplier`, so a balance a pad left within the
     // ledger's tolerance was reported as one `check` passes (#2901). And the
     // source map's positions, for beancount's entry order.
+    //
+    // A `document`'s file is not looked for (#3621). A source string comes
+    // with no filesystem: no file to resolve a relative path next to, and no
+    // disk to ask about any path (on wasm32-unknown-unknown the process's
+    // `Path::exists` answers "no" to all of them, so every existing document
+    // was E8001). Any answer would be invented, so none is given, on every
+    // target alike. A surface that has a filesystem asks it: `validateMultiFile`
+    // and `Ledger.fromFiles` their file map, `validateWithHost` the host, and
+    // `rledger check` and the FFI component the disk, through the loader's
+    // `FileSystem` (`ValidationOptions::document_exists`).
     let session = ValidationSession::new(
         rustledger_loader::validation_options_from_options(&options_from_parse(&load.parse_result))
-            .with_source_lines(rustledger_loader::source_lines(&load.source_map)),
+            .with_source_lines(rustledger_loader::source_lines(&load.source_map))
+            .with_check_documents(false),
     );
     // With the kept spans, as `rledger check` and the FFI validate: the pad
     // rule reads them as beancount's line order, so an "Attempt to pad an
@@ -1695,11 +1706,9 @@ mod parse_error_mapping_parity {
 
     /// A loader finding's hint reaches the multi-file surfaces, as `rledger
     /// check` prints it (`help:`): E8001's documents-folder hint (#2650),
-    /// which they dropped (#2964). The in-memory ledger is a relative path,
-    /// and the document check reads the real disk from the working
-    /// directory, which `cargo test` sets to this crate's: so the document
-    /// the folder holds is a real file (`src/lib.rs`), and none is next to
-    /// the ledger.
+    /// which they dropped (#2964). The documents folder holds the file in the
+    /// file map (`src/lib.rs`), and none is next to the ledger: both are
+    /// looked for in the map, not on the disk (#3621).
     #[test]
     fn test_multi_file_surfaces_keep_a_loader_findings_hint() {
         let main = MAIN.to_string();
@@ -1721,6 +1730,7 @@ mod parse_error_mapping_parity {
 
         let mut vfs = VirtualFileSystem::new();
         vfs.add_file(&main, source);
+        vfs.add_file("src/lib.rs", "");
         let result = crate::api::validate_with_filesystem(Box::new(vfs), &main);
         assert_eq!(
             e8001(&result.errors),
@@ -1729,7 +1739,10 @@ mod parse_error_mapping_parity {
             result.errors
         );
 
-        let files = std::collections::HashMap::from([(main.clone(), source.to_string())]);
+        let files = std::collections::HashMap::from([
+            (main.clone(), source.to_string()),
+            ("src/lib.rs".to_string(), String::new()),
+        ]);
         let ledger = crate::parsed_ledger::Ledger::from_file_map(files, &main).expect("loads");
         assert_eq!(
             e8001(ledger.error_list()),

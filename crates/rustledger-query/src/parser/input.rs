@@ -509,6 +509,15 @@ impl<'a> Input<'a> {
         while self.one_of(DIGITS).is_ok() {}
         Ok(&self.src[start..self.pos])
     }
+
+    /// Exactly `n` ASCII digits, whatever follows them.
+    pub(super) fn digits_n(&mut self, n: usize) -> PResult<&'a str> {
+        let start = self.pos;
+        for _ in 0..n {
+            self.one_of(DIGITS)?;
+        }
+        Ok(&self.src[start..self.pos])
+    }
 }
 
 /// Whether [`Input::ws`] reads `c`: one of [`WHITESPACE`].

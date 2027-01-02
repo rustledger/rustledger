@@ -105,6 +105,17 @@ DEFAULT_TIMEOUT = 600
 Q_JOURNAL = "SELECT date, payee, account, position, balance WHERE account ~ 'Assets:Bank'"
 Q_GROUPBY = "SELECT account, sum(position) GROUP BY account ORDER BY account"
 Q_JOURNAL_LOTS = "SELECT date, account, position, balance WHERE account ~ 'Assets:Broker:HOOL'"
+# Per-row expression work, where a journal or GROUP BY spends little: arithmetic
+# and comparisons on every posting (the metadata cast in binary operators), and
+# ten scalar functions per row (function dispatch). Both regressed 17-20%
+# between v0.25.0 and d08382e736c with no workload seeing it (#3625, #3631).
+Q_ARITH = "SELECT date, account, number * 2 + 1, abs(number) > 5 WHERE number > 0 AND year(date) >= 2020"
+Q_FUNCTIONS = (
+    "SELECT date, account, length(narration), upper(account), abs(number) * 2, "
+    "round(number, 1), year(date), month(date), day(date), weekday(date) "
+    "WHERE number > 0 AND number < 1000 AND length(account) > 3 AND year(date) >= 2020 "
+    "AND month(date) <= 12 AND abs(number) >= 0"
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -253,6 +264,30 @@ WORKLOADS: tuple[Workload, ...] = (
         ("report", "{file}", "balances"),
         why="`rledger report balances` as the cross-tool benchmark runs it: every account's "
         "balance over 26 commodities, written to a non-terminal stdout",
+    ),
+    Workload(
+        "query/arith/native",
+        "native",
+        ("query", "{file}", Q_ARITH),
+        why="BQL arithmetic and comparisons on every posting: per-row expression "
+        "evaluation, which a journal or GROUP BY barely exercises",
+    ),
+    Workload(
+        "query/functions/native",
+        "native",
+        ("query", "{file}", Q_FUNCTIONS),
+        why="BQL with ten scalar functions and six comparisons per posting: per-row "
+        "function dispatch",
+    ),
+    *(
+        Workload(
+            f"report/holdings/{s}",
+            s,
+            ("report", "{file}", "holdings"),
+            why=f"`rledger report holdings` on `{s}`: each account's holdings, units and "
+            "cost basis, summed from every lot it holds",
+        )
+        for s in ("native", "investment")
     ),
     # `rledger-lsp` sessions (instr_bench_lsp.py). Each count is the whole
     # server process, initialize to exit, so it includes startup and the

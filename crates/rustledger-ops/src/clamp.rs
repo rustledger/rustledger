@@ -406,8 +406,7 @@ pub fn clamp_indexed(
         let positions = match &realized {
             Some(engine) if is_average(account) => engine
                 .inventory(&account.as_str().into())
-                .map(|inventory| inventory.positions().cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|inventory| inventory.positions().cloned().collect()),
             _ => balance.positions()?,
         };
         if positions.iter().all(|p| p.units.number.is_zero()) {

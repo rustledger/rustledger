@@ -10,6 +10,7 @@ pub use summarize::SummaryAccounts;
 pub use system_tables::system_table_columns;
 use types::AccountInfo;
 use types::EntryRef;
+pub(crate) use types::python_ymd;
 pub use types::{
     CreatedTables, Interval, IntervalUnit, PostingContext, QueryResult, Row, SourceLocation, Table,
     TransactionRef, Value, WindowContext, is_hidden_meta_key,
@@ -1339,7 +1340,15 @@ impl<'a> Executor<'a> {
     /// - [`QueryError::Evaluation`] - General expression evaluation error
     pub fn execute(&mut self, query: &Query) -> Result<QueryResult, QueryError> {
         match query {
-            Query::Select(select) => self.execute_select(select),
+            Query::Select(select) => {
+                let mut result = self.execute_select(select)?;
+                if let Some(types) = evaluation::target_types(select)
+                    && types.len() == result.columns.len()
+                {
+                    result.column_types = types;
+                }
+                Ok(result)
+            }
             Query::Journal(journal) => self.execute_journal(journal),
             Query::Balances(balances) => self.execute_balances(balances),
             Query::Print(print) => self.execute_print(print),
@@ -2143,6 +2152,14 @@ impl<'a> Executor<'a> {
     /// function on those values. What every function without a lazy-path arm
     /// takes, and what `COST(position)` falls back to when the posting's cost
     /// is not booked.
+    ///
+    /// `name` is already upper-cased ([`evaluate_function`](Self::evaluate_function)
+    /// matched on it), so this enters the dispatch past its own upper-casing:
+    /// [`Self::evaluate_function_on_values`] with the name it would compute.
+    /// Inlined into its per-row caller, as the whole call path was in
+    /// v0.25.0: each extra frame on it cost more than the dispatch (#3631).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn evaluate_on_argument_values(
         &self,
         name: &str,
@@ -2150,13 +2167,15 @@ impl<'a> Executor<'a> {
         ctx: &PostingContext,
     ) -> Result<Value, QueryError> {
         // On the stack for the usual one to three arguments: this runs once
-        // per call per row, and a `Vec` was an allocation each time.
-        let args = func
-            .args
-            .iter()
-            .map(|a| self.evaluate_expr(a, ctx))
-            .collect::<Result<smallvec::SmallVec<[Value; 3]>, _>>()?;
-        self.evaluate_function_on_values(name, &args)
+        // per call per row, and a `Vec` was an allocation each time. A loop,
+        // not `collect` over `Result`s: that left an out-of-line
+        // `try_process` frame per call.
+        let mut args = smallvec::SmallVec::<[Value; 3]>::new();
+        for arg in &func.args {
+            args.push(self.evaluate_expr(arg, ctx)?);
+        }
+        self.dispatch_function_on_upper(name, name, &args)
+            .map_err(|error| Self::signature_refusal(name, &args, error))
     }
 
     /// Evaluate a function with pre-evaluated arguments (for subquery context).
@@ -2250,9 +2269,22 @@ impl<'a> Executor<'a> {
     /// as it words them.
     fn dispatch_function_on_values(&self, name: &str, args: &[Value]) -> Result<Value, QueryError> {
         let upper = UpperName::new(name);
-        let name_upper = upper.as_str();
-        if Self::is_null_in_null_out(name_upper, args.len())
-            && args.iter().any(|a| matches!(a, Value::Null))
+        self.dispatch_function_on_upper(name, upper.as_str(), args)
+    }
+
+    /// [`Self::dispatch_function_on_values`] of `name`, given it upper-cased
+    /// as `name_upper` (the name an unknown function is refused with stays
+    /// `name`, as the caller spelled it).
+    fn dispatch_function_on_upper(
+        &self,
+        name: &str,
+        name_upper: &str,
+        args: &[Value],
+    ) -> Result<Value, QueryError> {
+        // The NULL test first: nearly every call has no NULL argument, and
+        // it is a few compares where the name test is a string match.
+        if args.iter().any(|a| matches!(a, Value::Null))
+            && Self::is_null_in_null_out(name_upper, args.len())
         {
             return Ok(Value::Null);
         }
@@ -2569,14 +2601,17 @@ impl<'a> Executor<'a> {
             // `-Position` does, and an inventory negates each position.
             "NEG" => {
                 Self::require_args_count(name_upper, args, 1)?;
+                // Python's sign rule for a zero (`negate_python`):
+                // `neg(0.00)` is `0.00`, as `-Decimal('0.00')` is (#3626).
                 match &args[0] {
-                    Value::Number(n) => Ok(Value::Number(-n)),
+                    Value::Number(n) => Ok(Value::Number(rustledger_core::negate_python(*n))),
                     Value::Integer(i) => Ok(Value::Integer(-i)),
-                    Value::Amount(a) => {
-                        Ok(Value::Amount(Amount::new(-a.number, a.currency.clone())))
-                    }
-                    Value::Position(p) => Ok(Value::Position(Box::new(p.neg()))),
-                    Value::Inventory(inv) => Self::map_inventory(inv, Position::neg),
+                    Value::Amount(a) => Ok(Value::Amount(Amount::new(
+                        rustledger_core::negate_python(a.number),
+                        a.currency.clone(),
+                    ))),
+                    Value::Position(p) => Ok(Value::Position(Box::new(Self::neg_position(p)))),
+                    Value::Inventory(inv) => Self::map_inventory(inv, Self::neg_position),
                     Value::Null => Ok(Value::Null),
                     _ => Err(QueryError::Type(
                         "NEG expects a number, amount, position or inventory".to_string(),
@@ -2689,13 +2724,27 @@ impl<'a> Executor<'a> {
                     }
                 };
                 match &args[1] {
+                    // bean-query's `Inventory.get_currency_units`: the sum of
+                    // the currency's units from `Decimal()`, so `0 USD` for an
+                    // inventory with none of it. This was NULL, which
+                    // `number(only(...))` and `currency(only(...))` could not
+                    // tell from a NULL input.
+                    //
+                    // Summed over the positions, not read from
+                    // `Inventory::units`: its per-currency total outlives the
+                    // positions, so an account whose USD nets away answered
+                    // `0.00` where bean-query, holding no position, says `0`.
+                    // A zero position is skipped for the same reason: an
+                    // inventory here can keep one that beancount's drops.
                     Value::Inventory(inv) => {
-                        let total = inv.units(&currency);
-                        if total.is_zero() {
-                            Ok(Value::Null)
-                        } else {
-                            Ok(Value::Amount(Amount::new(total, &currency)))
-                        }
+                        let total = inv
+                            .positions()
+                            .filter(|p| p.units.currency == currency && !p.units.number.is_zero())
+                            .try_fold(Decimal::ZERO, |sum, p| sum.checked_add(p.units.number))
+                            .ok_or_else(|| {
+                                QueryError::Evaluation("ONLY: total out of range".to_string())
+                            })?;
+                        Ok(Value::Amount(Amount::new(total, &currency)))
                     }
                     // `only` reads an inventory, as bean-query's does: a
                     // position or an amount is refused, where it was its own
@@ -2956,18 +3005,15 @@ impl<'a> Executor<'a> {
                                     .map_err(|e| QueryError::Evaluation(e.to_string()))?;
                             }
                         }
-                        // If result has single currency matching target, return as Amount
-                        // If result is empty, return zero in target currency (issue #586)
-                        let positions: Vec<&Position> = result.positions().collect();
-                        if positions.is_empty() {
-                            Ok(Value::Amount(Amount::new(Decimal::ZERO, &target_currency)))
-                        } else if positions.len() == 1
-                            && positions[0].units.currency == target_currency
-                        {
-                            Ok(Value::Amount(positions[0].units.clone()))
-                        } else {
-                            Ok(Value::Inventory(std::sync::Arc::new(result)))
-                        }
+                        // Always an inventory, as bean-query's `convert(inventory,
+                        // str)` is and as `function_type` types it: one position
+                        // in the target currency is not collapsed to an amount,
+                        // and an empty inventory stays empty (an empty cell, as
+                        // bean-query prints it), not `0 <currency>` (#3622). The
+                        // `0 <currency>` came with #586, for a downstream tool
+                        // that read a currency from every cell of the column; the
+                        // NULL half of that change was undone by #3247.
+                        Ok(Value::Inventory(std::sync::Arc::new(result)))
                     }
                     Value::Number(n) => Ok(Value::Amount(Amount::new(*n, &target_currency))),
                     Value::String(s) => {
@@ -3596,6 +3642,15 @@ impl<'a> Executor<'a> {
     /// The result is built with [`Inventory::add`], so a lot's exact `{{T}}`
     /// total (#2425) is not carried over; `units × per-unit` stands in for it,
     /// as it does after [`Inventory::merge`].
+    /// `-position` with Python's sign rule for zero units (`negate_python`),
+    /// as beancount's `Position.__neg__` negates a `Decimal`: the units of a
+    /// zero position stay `0.00`, not `-0.00` (#3626). The cost is kept.
+    fn neg_position(p: &Position) -> Position {
+        let mut negated = p.neg();
+        negated.units.number = rustledger_core::negate_python(p.units.number);
+        negated
+    }
+
     fn map_inventory(
         inv: &Inventory,
         f: impl Fn(&Position) -> Position,

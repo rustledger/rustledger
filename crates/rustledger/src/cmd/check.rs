@@ -366,8 +366,7 @@ fn check<W: Write>(
             // spans point into; `read_to_string` gave an empty text.
             let source = std::fs::read(path)
                 .map(rustledger_loader::SourceText::from_utf8_lossy)
-                .map(|s| s.to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string());
             let path_str = path.display().to_string();
 
             // Filter for DISPLAY only, and keep the original count. The

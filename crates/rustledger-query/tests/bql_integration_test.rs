@@ -9190,6 +9190,20 @@ fn make_convert_test_directives() -> Vec<Directive> {
     ]
 }
 
+/// The one position of `value`, an inventory, as `convert` of an inventory
+/// returns even when it holds a single position in the target currency, as
+/// bean-query's does (#3622).
+fn sole_position(value: &Value) -> &Amount {
+    match value {
+        Value::Inventory(inv) => {
+            let positions: Vec<_> = inv.positions().collect();
+            assert_eq!(positions.len(), 1, "expected one position, got {inv:?}");
+            &positions[0].units
+        }
+        other => panic!("Expected an inventory, got {other:?}"),
+    }
+}
+
 #[test]
 fn test_issue_565_convert_sum_position() {
     // Regression test for issue #565: convert(sum(position), 'EUR') fails with "unknown function"
@@ -9206,13 +9220,9 @@ fn test_issue_565_convert_sum_position() {
     );
 
     // 3000 CHF × 1.0647 EUR/CHF = 3194.10 EUR
-    match &result.rows[0][1] {
-        Value::Amount(amt) => {
-            assert_eq!(amt.currency.as_ref(), "EUR");
-            assert_eq!(amt.number, dec!(3194.1)); // 3000 × 1.0647
-        }
-        other => panic!("Expected Amount, got {other:?}"),
-    }
+    let amt = sole_position(&result.rows[0][1]);
+    assert_eq!(amt.currency.as_ref(), "EUR");
+    assert_eq!(amt.number, dec!(3194.1)); // 3000 × 1.0647
 }
 
 #[test]
@@ -9225,13 +9235,9 @@ fn test_convert_sum_position_already_target_currency() {
     );
 
     assert_eq!(result.len(), 1);
-    match &result.rows[0][1] {
-        Value::Amount(amt) => {
-            assert_eq!(amt.currency.as_ref(), "CHF");
-            assert_eq!(amt.number, dec!(3000)); // No conversion needed
-        }
-        other => panic!("Expected Amount, got {other:?}"),
-    }
+    let amt = sole_position(&result.rows[0][1]);
+    assert_eq!(amt.currency.as_ref(), "CHF");
+    assert_eq!(amt.number, dec!(3000)); // No conversion needed
 }
 
 #[test]
@@ -9271,13 +9277,9 @@ fn test_convert_with_explicit_date() {
     );
 
     assert_eq!(result.len(), 1);
-    match &result.rows[0][0] {
-        Value::Amount(amt) => {
-            assert_eq!(amt.currency.as_ref(), "EUR");
-            assert_eq!(amt.number, dec!(900)); // 1000 × 0.90
-        }
-        other => panic!("Expected Amount, got {other:?}"),
-    }
+    let amt = sole_position(&result.rows[0][0]);
+    assert_eq!(amt.currency.as_ref(), "EUR");
+    assert_eq!(amt.number, dec!(900)); // 1000 × 0.90
 }
 
 #[test]
@@ -9328,14 +9330,10 @@ fn test_convert_multiple_currencies_in_inventory() {
     );
 
     assert_eq!(result.len(), 1);
-    match &result.rows[0][0] {
-        Value::Amount(amt) => {
-            assert_eq!(amt.currency.as_ref(), "EUR");
-            // 1000 USD × 0.92 + 500 GBP × 1.17 = 920 + 585 = 1505 EUR
-            assert_eq!(amt.number, dec!(1505));
-        }
-        other => panic!("Expected Amount, got {other:?}"),
-    }
+    let amt = sole_position(&result.rows[0][0]);
+    assert_eq!(amt.currency.as_ref(), "EUR");
+    // 1000 USD × 0.92 + 500 GBP × 1.17 = 920 + 585 = 1505 EUR
+    assert_eq!(amt.number, dec!(1505));
 }
 
 #[test]
@@ -9797,11 +9795,11 @@ fn make_issue_575_directives() -> Vec<Directive> {
 /// Regression test for issue #586: `convert(sum(position), 'GBP')` fails on accounts with no balance
 /// <https://github.com/rustledger/rustledger/issues/586>
 ///
-/// When an account has transactions that net to zero, or when `sum(position)` returns an
-/// empty inventory, `convert()` should return 0 in the target currency instead of failing.
-/// This matches Python beancount's behavior.
+/// When an account has transactions that net to zero, `sum(position)` is an empty
+/// inventory and `convert()` of it is an empty inventory, as in bean-query, which prints
+/// an empty cell (#3622; it was `0 GBP` from #586 until then).
 #[test]
-fn test_issue_586_convert_null_returns_zero() {
+fn test_issue_586_convert_empty_inventory_is_empty() {
     // Set up accounts with different balance scenarios
     let directives = vec![
         Directive::Open(Open::new(
@@ -9877,31 +9875,20 @@ fn test_issue_586_convert_null_returns_zero() {
     assert_eq!(result.columns, vec!["account", "balance", "converted"]);
 
     // First row: WithBalance account (alphabetically comes before ZeroBalance)
-    match &result.rows[0][2] {
-        Value::Amount(a) => {
-            // -100 EUR * 0.85 = -85 GBP
-            assert_eq!(
-                a.number,
-                dec!(-85),
-                "convert(sum(position), 'GBP') should convert EUR to GBP"
-            );
-            assert_eq!(a.currency.as_ref(), "GBP");
-        }
-        other => panic!("Expected Amount for WithBalance converted, got {other:?}"),
-    }
+    let a = sole_position(&result.rows[0][2]);
+    // -100 EUR * 0.85 = -85 GBP
+    assert_eq!(
+        a.number,
+        dec!(-85),
+        "convert(sum(position), 'GBP') should convert EUR to GBP"
+    );
+    assert_eq!(a.currency.as_ref(), "GBP");
 
-    // Second row: ZeroBalance account (positions cancel out)
-    // convert(empty_inventory, 'GBP') should return 0.00 GBP
+    // Second row: ZeroBalance account (positions cancel out): an empty
+    // inventory, not `0 GBP`.
     match &result.rows[1][2] {
-        Value::Amount(a) => {
-            assert_eq!(
-                a.number,
-                dec!(0),
-                "convert() should return 0.00 GBP for account with zero balance"
-            );
-            assert_eq!(a.currency.as_ref(), "GBP");
-        }
-        other => panic!("Expected Amount for ZeroBalance converted, got {other:?}"),
+        Value::Inventory(inv) => assert!(inv.is_empty(), "expected empty, got {inv:?}"),
+        other => panic!("Expected an empty inventory for ZeroBalance converted, got {other:?}"),
     }
 }
 
@@ -10947,7 +10934,7 @@ fn test_convert_sum_with_literal_currency_on_empty_where() {
     // `sum(position)` over no rows is NULL, and CONVERT gives NULL for a NULL
     // argument, as bean-query's function wrapper does (Q-12) and as
     // `value(sum(position))` already did. It was `0 USD`, a missing total read
-    // as a zero one. An EMPTY inventory still converts to zero (#586).
+    // as a zero one. An EMPTY inventory converts to an empty inventory (#3622).
     assert_eq!(result.rows[0][0], Value::Null);
 }
 

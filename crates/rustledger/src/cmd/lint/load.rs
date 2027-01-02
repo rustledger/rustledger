@@ -74,8 +74,7 @@ pub fn describe_error(err: &LedgerError) -> String {
     let at = err
         .location
         .as_ref()
-        .map(|l| format!("{}:{}: ", l.file.display(), l.line))
-        .unwrap_or_default();
+        .map_or_default(|l| format!("{}:{}: ", l.file.display(), l.line));
     format!("{at}{}: {}", err.code, err.message)
 }
 
@@ -484,7 +483,8 @@ mod tests {
         let err = load_booked(&path).unwrap_err().to_string();
         assert!(
             err.starts_with(&format!(
-                "{}: cannot inspect a ledger whose processing failed: E800",
+                "{}: cannot inspect a ledger whose processing failed: {}:1: E800",
+                path.display(),
                 path.display()
             )),
             "{err}"

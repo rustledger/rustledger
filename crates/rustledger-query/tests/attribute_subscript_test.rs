@@ -46,11 +46,11 @@ fn run(query: &str) -> Vec<Vec<Value>> {
 fn issue_1796_entry_meta_from_postings() {
     let rows = run("SELECT id, date, entry.meta as entry_meta FROM postings");
     assert_eq!(rows.len(), 2);
-    let Value::Object(meta) = &rows[0][2] else {
-        panic!(
-            "entry.meta must be a structured object, got {:?}",
-            rows[0][2]
-        );
+    // A per-type meta cell, as bean-query types `entry.meta` `Metadata`
+    // (#3626): the whole map to evaluation, the location keys hidden only
+    // when printed.
+    let Value::TableMeta(meta) = &rows[0][2] else {
+        panic!("entry.meta must be a metadata map, got {:?}", rows[0][2]);
     };
     assert_eq!(meta.get("note"), Some(&Value::String("hello".into())));
 }

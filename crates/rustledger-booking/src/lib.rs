@@ -860,6 +860,30 @@ impl WeightNum for ExactProductDecimal {
     }
 }
 
+/// beancount's own arithmetic (#3623): every product and sum rounded to 28
+/// significant digits, with no exponent floor. Never out of range.
+///
+/// A sum onto zero is the other operand as it is, unrounded: beancount sums
+/// a residual into an `Inventory`, which drops a position that reaches zero
+/// and starts the next one from the weight itself (`Position(units)`), so
+/// only an addition onto a non-zero running total is rounded.
+///
+/// Every `Decimal` a weight is computed from is a number of the ledger (or
+/// `-1`, `0`, `1`, a units' sign), so it is read as beancount's parser reads
+/// it ([`rustledger_core::PyDecimal::from_ledger_number`]): a negative one
+/// of 29 significant digits keeps 28.
+impl WeightNum for rustledger_core::PyDecimal {
+    fn from_decimal(d: Decimal) -> Self {
+        Self::from_ledger_number(d)
+    }
+    fn checked_mul(self, rhs: Self) -> Option<Self> {
+        Some(self.mul(&rhs))
+    }
+    fn checked_add(self, rhs: Self) -> Option<Self> {
+        Some(if self.is_zero() { rhs } else { self.add(&rhs) })
+    }
+}
+
 impl WeightNum for BigDecimal {
     fn from_decimal(d: Decimal) -> Self {
         to_big(d)
@@ -923,30 +947,68 @@ fn cost_weight<D: WeightNum>(
     Ok(Some((cost_curr, weight)))
 }
 
-/// [`cost_weight`] at `Decimal`, as interpolation sums it, with how far the
-/// exact weight is from it when `Decimal` had to round the product (#3460):
-/// `exact - rounded`, `None` when the product is exact. The rounded weight is
-/// still the one summed (beancount's 28-digit context rounds it too); the
-/// difference tells interpolation that a residual of exactly zero is not one
-/// (`InterpolationError::ResidualUnderflow`), and that the balance check's
-/// fast tier ([`residual_is_zero`]) will not find it zero either.
+/// [`cost_weight`] at `Decimal`, as interpolation sums it, and whether
+/// `Decimal` had to round the product (#3460). The rounded weight is still
+/// the one summed; the flag tells interpolation that a residual of exactly
+/// zero may not be beancount's (see [`python_residual`]), and that the
+/// balance check's fast tier ([`residual_is_zero`]) will not find it zero
+/// either.
 ///
 /// The exact attempt comes first, so an ordinary posting computes its weight
-/// once; only a rounded product computes it three times.
+/// once; only a rounded product computes it twice.
 fn cost_weight_noting_rounding(
     posting: &rustledger_core::Posting,
     units: &Amount,
     infer_currency: impl Fn() -> Option<Currency>,
-) -> Result<(Option<(Currency, Decimal)>, Option<BigDecimal>), Overflow> {
+) -> Result<(Option<(Currency, Decimal)>, bool), Overflow> {
     if let Ok(exact) = cost_weight::<ExactProductDecimal>(posting, units, &infer_currency) {
-        return Ok((exact.map(|(currency, weight)| (currency, weight.0)), None));
+        return Ok((exact.map(|(currency, weight)| (currency, weight.0)), false));
     }
     let rounded = cost_weight::<Decimal>(posting, units, &infer_currency)?;
-    let shortfall = rounded.as_ref().and_then(|(_, weight)| {
-        let (_, exact) = cost_weight::<BigDecimal>(posting, units, &infer_currency).ok()??;
-        Some(exact - to_big(*weight))
-    });
-    Ok((rounded, shortfall))
+    let was_rounded = rounded.is_some();
+    Ok((rounded, was_rounded))
+}
+
+/// The residual beancount computes in `currency` from the complete postings
+/// of `transaction` while interpolation is still solving it (#3623): the
+/// residual of [`calculate_residual_beancount_with_allowance`], by the same
+/// weight rule and arithmetic, except that a price with no number yet (a
+/// sigil being solved) weighs nothing rather than its units, as beancount
+/// leaves the posting being solved out of the sum.
+///
+/// Interpolation reads this only when its own `Decimal` residual is exactly
+/// zero and a product in `currency` was rounded, to tell a zero beancount
+/// also computes from one it does not:
+///
+/// * `1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD`
+///   against `-1.000000000000000000000000002 USD`: Python rounds the product
+///   to 28 significant digits too, and the residual is 0 there as well.
+/// * `0.000000000000000001 BTC @ 0.00000000001 USD`: `1E-29` in Python, `0`
+///   in a `Decimal` (compatibility.md B-21).
+///
+/// `inferred_cost_currency` is the cost currency interpolation inferred from
+/// the transaction as it was handed in.
+pub(crate) fn python_residual(
+    transaction: &Transaction,
+    currency: &Currency,
+    inferred_cost_currency: &Option<Currency>,
+) -> BigDecimal {
+    let mut residuals = InlineResiduals::<rustledger_core::PyDecimal>(smallvec::SmallVec::new());
+    weigh_postings(
+        transaction,
+        &mut residuals,
+        || inferred_cost_currency.clone(),
+        UnpricedWeight::Nothing,
+        |_, _, _, _| {},
+    )
+    .expect("PyDecimal arithmetic is unbounded and cannot overflow");
+    residuals
+        .0
+        .iter()
+        .find(|(c, _)| c == currency)
+        .map_or_else(BigDecimal::default, |(_, residual)| {
+            residual.to_bigdecimal()
+        })
 }
 
 /// The `CostNumber`-variant weight arithmetic, generic over the numeric
@@ -1233,16 +1295,47 @@ enum WeightBasis<'a> {
 fn residual_weight_observed<'t, D: WeightNum>(
     transaction: &'t Transaction,
     residuals: &mut impl ResidualSink<D>,
-    mut observe: impl FnMut(&'t rustledger_core::Posting, &'t Amount, &Currency, WeightBasis<'t>),
+    observe: impl FnMut(&'t rustledger_core::Posting, &'t Amount, &Currency, WeightBasis<'t>),
 ) -> Option<()> {
     // Lazily compute inferred currency only when needed (most transactions don't need it)
     let mut inferred_cost_currency: Option<Option<Currency>> = None;
-    let get_inferred_currency = |cache: &mut Option<Option<Currency>>| -> Option<Currency> {
-        cache
-            .get_or_insert_with(|| infer_cost_currency_from_postings(transaction))
-            .clone()
-    };
+    weigh_postings(
+        transaction,
+        residuals,
+        || {
+            inferred_cost_currency
+                .get_or_insert_with(|| infer_cost_currency_from_postings(transaction))
+                .clone()
+        },
+        UnpricedWeight::Units,
+        observe,
+    )
+}
 
+/// What a posting with units and a price annotation with no number (`@`,
+/// `@ USD`) weighs in [`weigh_postings`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnpricedWeight {
+    /// Its units, in the units currency: the balance check's rule, for a
+    /// transaction booking has finished.
+    Units,
+    /// Nothing: interpolation's, whose sigil is an unknown still to be
+    /// solved ([`python_residual`]).
+    Nothing,
+}
+
+/// The weight rule of [`residual_weight_observed`], with the cost currency to
+/// infer for a cost spec that names none taken from `infer_cost_currency`,
+/// and `unpriced` choosing what a price with no number weighs. The one
+/// implementation of the rule: the balance check's tiers and interpolation's
+/// [`python_residual`] differ only in those two inputs.
+fn weigh_postings<'t, D: WeightNum>(
+    transaction: &'t Transaction,
+    residuals: &mut impl ResidualSink<D>,
+    mut infer_cost_currency: impl FnMut() -> Option<Currency>,
+    unpriced: UnpricedWeight,
+    mut observe: impl FnMut(&'t rustledger_core::Posting, &'t Amount, &Currency, WeightBasis<'t>),
+) -> Option<()> {
     for posting in &transaction.postings {
         // Only process complete amounts
         let Some(IncompleteAmount::Complete(units)) = &posting.units else {
@@ -1259,10 +1352,7 @@ fn residual_weight_observed<'t, D: WeightNum>(
         }
 
         // Determine the "weight" of this posting for balance purposes.
-        let cost_contribution = cost_weight::<D>(posting, units, || {
-            get_inferred_currency(&mut inferred_cost_currency)
-        })
-        .ok()?;
+        let cost_contribution = cost_weight::<D>(posting, units, &mut infer_cost_currency).ok()?;
 
         if let Some((currency, amount)) = cost_contribution {
             // Cost-based posting: weight is in the cost currency
@@ -1291,7 +1381,7 @@ fn residual_weight_observed<'t, D: WeightNum>(
                     WeightBasis::Price(amt.number, price.kind),
                 );
                 accumulate!(amt.currency, signed);
-            } else {
+            } else if unpriced == UnpricedWeight::Units {
                 // Incomplete or bare-sigil price annotation — can't
                 // calculate a price-currency conversion, fall back to units.
                 observe(posting, units, &units.currency, WeightBasis::Units);
@@ -1627,22 +1717,69 @@ pub struct PreciseResidual {
 /// stays reported, as before.
 #[must_use]
 pub fn calculate_residual_precise_with_allowance(transaction: &Transaction) -> PreciseResidual {
+    residual_with_allowance::<BigDecimal>(transaction, |exact| exact)
+}
+
+/// [`calculate_residual_precise_with_allowance`], with the residual summed as
+/// beancount sums it: the balance check's exact tier.
+///
+/// beancount's `validation.check_balance` takes `interpolate.compute_residual`
+/// of the transaction, which adds each posting's weight into an `Inventory`
+/// in posting order in Python's default `decimal` context: every product and
+/// every sum onto a non-zero total rounded half-even to 28 SIGNIFICANT
+/// digits, with no exponent floor ([`rustledger_core::PyDecimal`]). So this
+/// is neither the exact residual nor `rust_decimal`'s:
+///
+/// * a residual below `1e-28` is kept: `1e-18 BTC @ 1e-11 EUR` against `0
+///   EUR` leaves `1E-29 EUR`, which `rust_decimal` rounds to zero (#3460);
+/// * digits past the 28th of a product or a running sum are lost as Python
+///   loses them: `1000 USD`, a `1E-29 USD` product, `-1000 USD` leaves 0,
+///   because `1000 + 1E-29` is `1000.000000000000000000000000`, where the
+///   exact residual is `1E-29` (bean-check 3.2.3 passes it); the same three
+///   with the product last leave `1E-29`, which both report;
+/// * an over-precise residual among normal-precision products that Python
+///   computes stays reported (#1240: `beancount-lazy-plugins`'
+///   `some_fund_output`).
+///
+/// The weight rule is rledger's, as everywhere (`residual_weight_observed`),
+/// including its deliberate differences from beancount's (an `@@` or `{{}}`
+/// total weighed as written, #2031). Booking's `python_residual` is this
+/// residual on a transaction still being solved. The allowances are
+/// [`calculate_residual_precise_with_allowance`]'s.
+#[must_use]
+pub fn calculate_residual_beancount_with_allowance(transaction: &Transaction) -> PreciseResidual {
+    residual_with_allowance::<rustledger_core::PyDecimal>(transaction, |sum| sum.to_bigdecimal())
+}
+
+/// The residual in `D`'s arithmetic, each currency's turned into a
+/// `BigDecimal` by `to_big`, with the allowances of the numbers booking
+/// solved (see [`calculate_residual_precise_with_allowance`]).
+fn residual_with_allowance<D: WeightNum>(
+    transaction: &Transaction,
+    to_big: impl Fn(D) -> BigDecimal,
+) -> PreciseResidual {
+    // Summed in the order the currencies are first seen, then moved into the
+    // map in that order: the map the exact residual used to be summed into
+    // directly was filled in that order, and the balance check reports the
+    // currencies in the map's order, so it stays the same.
+    let mut sums = InlineResiduals::<D>(smallvec::SmallVec::new());
+    let mut allowances: FxHashMap<Currency, BigDecimal> = FxHashMap::default();
+    residual_weight_observed(transaction, &mut sums, |posting, units, currency, basis| {
+        if is_interpolated(posting) {
+            let allowance = solved_number_allowance(posting, units.number, basis);
+            if allowance.sign() == bigdecimal::num_bigint::Sign::Plus {
+                *allowances.entry(currency.clone()).or_default() += allowance;
+            }
+        }
+    })
+    .expect("BigDecimal and PyDecimal arithmetic is unbounded and cannot overflow");
     let mut residuals: FxHashMap<Currency, BigDecimal> =
         FxHashMap::with_capacity_and_hasher(transaction.postings.len().min(4), Default::default());
-    let mut allowances: FxHashMap<Currency, BigDecimal> = FxHashMap::default();
-    residual_weight_observed(
-        transaction,
-        &mut residuals,
-        |posting, units, currency, basis| {
-            if is_interpolated(posting) {
-                let allowance = solved_number_allowance(posting, units.number, basis);
-                if allowance.sign() == bigdecimal::num_bigint::Sign::Plus {
-                    *allowances.entry(currency.clone()).or_default() += allowance;
-                }
-            }
-        },
-    )
-    .expect("BigDecimal arithmetic is unbounded and cannot overflow");
+    residuals.extend(
+        sums.0
+            .into_iter()
+            .map(|(currency, sum)| (currency, to_big(sum))),
+    );
     PreciseResidual {
         residuals,
         allowances,
@@ -1811,7 +1948,7 @@ pub fn weights_precise_with_allowance(
     for (currency, allowance) in &mut sums.allowances {
         // A solved number weighs in its own currency here as in the
         // residual: the factor is the same.
-        let cap = whole.get(currency).map(BigDecimal::abs).unwrap_or_default();
+        let cap = whole.get(currency).map_or_default(BigDecimal::abs);
         if cap < *allowance {
             *allowance = cap;
         }
@@ -1899,8 +2036,7 @@ pub fn priced_value_precise_with_allowance(transaction: &Transaction) -> Precise
             (Some(CostNumber::PerUnit { value }), Some(currency))
                 if solved_units && !value.is_zero() =>
             {
-                whole.get(currency).map(BigDecimal::abs).unwrap_or_default()
-                    * to_big(price.number.abs())
+                whole.get(currency).map_or_default(BigDecimal::abs) * to_big(price.number.abs())
                     / to_big(value.abs())
             }
             _ => BigDecimal::default(),

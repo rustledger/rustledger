@@ -90,11 +90,88 @@ struct Out {
     code: Option<i32>,
 }
 
+/// How miette continues a diagnostic's message on the next line, in the
+/// uncolored theme `rledger` uses when its output is not a terminal.
+const WRAP: &str = "\n  | ";
+
+/// The bytes of `text` from its start that `needle` matches, reading past
+/// the line breaks miette puts in a diagnostic's message: at one it wraps
+/// (`WRAP` in place of a space, or inside a word), or at a newline of the
+/// message itself (`WRAP` in place of the `\n`).
+///
+/// A located diagnostic is drawn as a snippet whose message miette wraps at
+/// 200 columns, so where it breaks depends on how long the temp dir's path
+/// in the message is; a plain substring match then fails on one machine and
+/// passes on another (#3624). This matches the message exactly otherwise;
+/// only at a break, which cannot show whether it replaced a space, are both
+/// readings accepted.
+fn match_len_across_wraps(text: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if let Some(rest) = text.strip_prefix(WRAP) {
+        let after = |n: &str| match_len_across_wraps(rest, n).map(|len| WRAP.len() + len);
+        if let Some(len) = needle.strip_prefix([' ', '\n']).and_then(after) {
+            return Some(len);
+        }
+        if let Some(len) = after(needle) {
+            return Some(len);
+        }
+    }
+    let c = needle.chars().next()?;
+    if !text.starts_with(c) {
+        return None;
+    }
+    match_len_across_wraps(&text[c.len_utf8()..], &needle[c.len_utf8()..])
+        .map(|len| c.len_utf8() + len)
+}
+
+/// How many times `needle` occurs in `text`, not overlapping, read across
+/// miette's line breaks ([`match_len_across_wraps`]).
+fn count_across_wraps(text: &str, needle: &str) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+    while at < text.len() {
+        match match_len_across_wraps(&text[at..], needle) {
+            Some(len) if len > 0 => {
+                count += 1;
+                at += len;
+            }
+            _ => at += text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    count
+}
+
+#[test]
+fn test_count_across_wraps_reads_past_miette_line_breaks() {
+    let text =
+        "  x it took too long; time spent\n  | waiting counts: m\\u{1b}\n  | [2J\n  |     0: trap";
+    for needle in [
+        "time spent waiting counts",
+        "m\\u{1b}[2J",
+        "[2J\n    0: trap",
+    ] {
+        assert_eq!(count_across_wraps(text, needle), 1, "{needle:?}");
+    }
+    for needle in ["time spent  waiting", "counts:m", "took too long: time"] {
+        assert_eq!(count_across_wraps(text, needle), 0, "{needle:?}");
+    }
+    assert_eq!(count_across_wraps("ab a\n  | b ab", "a b"), 1);
+    assert_eq!(count_across_wraps("ab ab\n  | ab", "ab"), 3);
+}
+
 impl Out {
+    /// How many times `needle` occurs in the output, read across the line
+    /// breaks miette puts in a diagnostic's message.
+    fn count(&self, needle: &str) -> usize {
+        count_across_wraps(&self.text, needle)
+    }
+
     #[track_caller]
     fn has(&self, needle: &str) -> &Self {
         assert!(
-            self.text.contains(needle),
+            self.count(needle) > 0,
             "expected {needle:?} in the output:\n{}",
             self.text
         );
@@ -104,7 +181,7 @@ impl Out {
     #[track_caller]
     fn lacks(&self, needle: &str) -> &Self {
         assert!(
-            !self.text.contains(needle),
+            self.count(needle) == 0,
             "did not expect {needle:?} in the output:\n{}",
             self.text
         );
@@ -628,7 +705,7 @@ fn reported_list(out: &Out, prefix: &str) -> String {
 ///
 /// Rows are compared with whitespace collapsed and sorted (the two tools
 /// align columns differently, and beancount emits `check_drained`'s balances
-/// in set order); booleans print `True` in bean-query and `TRUE` here.
+/// in set order). A metadata column prints a boolean as `True` in both (#3622).
 #[test]
 fn native_plugins_without_a_python_twin_match_beancount() {
     // Validators: (plugin and config, ledger body after a header line and a
@@ -972,7 +1049,7 @@ fn native_plugins_without_a_python_twin_match_beancount() {
             &[
                 "Assets:A",
                 "Assets:B",
-                "Assets:C FALSE",
+                "Assets:C False",
                 "Assets:Cash",
                 "Assets:Cash",
                 "Assets:Cash",
@@ -1000,12 +1077,12 @@ fn native_plugins_without_a_python_twin_match_beancount() {
              Assets:Euro  10 EUR @ 1.1 USD\n",
             "SELECT account, position, entry_meta('currency_accounts_processed')",
             &[
-                "Assets:Cash -24.0 USD TRUE",
-                "Assets:Euro 10 EUR TRUE",
-                "Assets:Pound 10 GBP TRUE",
-                "Equity:Trading:EUR -10 EUR TRUE",
-                "Equity:Trading:GBP -10 GBP TRUE",
-                "Equity:Trading:USD 24.0 USD TRUE",
+                "Assets:Cash -24.0 USD True",
+                "Assets:Euro 10 EUR True",
+                "Assets:Pound 10 GBP True",
+                "Equity:Trading:EUR -10 EUR True",
+                "Equity:Trading:GBP -10 GBP True",
+                "Equity:Trading:USD 24.0 USD True",
             ],
         ),
         (
@@ -2026,6 +2103,102 @@ fn python_plugin_errors_are_located() {
         .has("Error applying plugin \"boom.py\" (explode): ValueError: kaboom");
 }
 
+/// The `check --format json` diagnostic whose message contains `needle`:
+/// its file name (the path's last component) and line.
+#[track_caller]
+fn json_diagnostic_at(dir: &Path, args: &[&str], needle: &str) -> (String, u64) {
+    let output = Command::new(bin())
+        .args(args)
+        .current_dir(dir)
+        .env("RLEDGER_CONFIG_DIR", dir)
+        .env("PROGRAMDATA", dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("not JSON ({e}):\n{stdout}"));
+    let found = json["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["message"].as_str().is_some_and(|m| m.contains(needle)))
+        .unwrap_or_else(|| panic!("no diagnostic with {needle:?} in:\n{stdout}"));
+    let file = found["file"].as_str().unwrap_or_default();
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file).to_string();
+    (name, found["line"].as_u64().unwrap_or_default())
+}
+
+/// A plugin that cannot be found, loaded or run is reported at the `plugin`
+/// directive that declared it, as beancount's `plugin` line is where the
+/// user fixes it; they printed as `<unknown>:` (#3624). Asserted on
+/// `--format json`'s file and line, so the check does not depend on how the
+/// text snippet wraps the message. Each declaration is on a second line:
+/// JSON gives an unlocated diagnostic the main file's line 1. A declaration
+/// in an included file is located there.
+#[test]
+fn plugin_load_and_run_errors_are_located_at_the_declaration() {
+    let traps = wat::parse_str(
+        r#"(module
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32) (result i32) i32.const 0)
+        (func (export "__rustledger_abi_version") (result i32) i32.const 4)
+        (func (export "process") (param i32 i32) (result i64) unreachable))"#,
+    )
+    .expect("WAT parses");
+    let check = ["check", "--format", "json", "ledger.beancount"];
+    let cases: [(&str, &str); 4] = [
+        // Resolution: no such plugin (E8001), a Python module name (E8004).
+        ("no_such_plugin", "Plugin not found: \"no_such_plugin\""),
+        (
+            "python:my_company.plugins.tagger",
+            "is not supported by module name",
+        ),
+        // Load: not a WebAssembly module.
+        ("garbage.wasm", "WASM plugin"),
+        // Run: the guest traps.
+        ("traps.wasm", "execution failed"),
+    ];
+    for (name, needle) in cases {
+        let dir = ledger(&format!("; plugins\nplugin \"{name}\""));
+        std::fs::write(dir.path().join("garbage.wasm"), "not wasm").unwrap();
+        std::fs::write(dir.path().join("traps.wasm"), &traps).unwrap();
+        assert_eq!(
+            json_diagnostic_at(dir.path(), &check, needle),
+            ("ledger.beancount".to_string(), 2),
+            "{name}"
+        );
+        // Declared in an included file, on its second line.
+        std::fs::write(
+            dir.path().join("plugins.beancount"),
+            format!("; plugins\nplugin \"{name}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("ledger.beancount"),
+            format!("include \"plugins.beancount\"\n\n{BODY}"),
+        )
+        .unwrap();
+        assert_eq!(
+            json_diagnostic_at(dir.path(), &check, needle),
+            ("plugins.beancount".to_string(), 2),
+            "{name}, included"
+        );
+    }
+    if !python_ready() {
+        return;
+    }
+    let dir = ledger("; plugins\nplugin \"boom.py\"");
+    std::fs::write(
+        dir.path().join("boom.py"),
+        "__plugins__ = ['explode']\ndef explode(entries, options_map):\n    raise ValueError('kaboom')\n",
+    )
+    .unwrap();
+    assert_eq!(
+        json_diagnostic_at(dir.path(), &check, "ValueError: kaboom"),
+        ("ledger.beancount".to_string(), 2)
+    );
+}
+
 /// Entries a Python plugin returns keep their source location, so a later
 /// diagnostic (here a failing balance assertion, and the next plugin's
 /// error) still points at its line, even after the plugin rebuilt them
@@ -2266,9 +2439,8 @@ fn python_plugin_deep_recursion_is_contained() {
     let out = run(dir.path(), &["check", "ledger.beancount"]);
     out.failed_cleanly();
     assert!(
-        out.text
-            .contains("the plugin recursed past the sandbox's call stack")
-            || out.text.contains(OUT_OF_MEMORY),
+        out.count("the plugin recursed past the sandbox's call stack") > 0
+            || out.count(OUT_OF_MEMORY) > 0,
         "{}",
         out.text
     );
@@ -2455,12 +2627,7 @@ fn python_plugins_back_to_back_after_a_timeout() {
     );
     out.failed_cleanly()
         .has("Transaction on 2024-01-03 has no payee");
-    assert_eq!(
-        out.text.matches(&budget(LOADED_BUDGET_SECS)).count(),
-        2,
-        "{}",
-        out.text
-    );
+    assert_eq!(out.count(&budget(LOADED_BUDGET_SECS)), 2, "{}", out.text);
     assert!(
         start.elapsed() < std::time::Duration::from_secs(BOUND_SECS),
         "took {:?}",

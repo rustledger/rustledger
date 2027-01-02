@@ -112,21 +112,21 @@ const ALLOWED: &[Allowed] = &[
     Allowed {
         surfaces: &[&["lsp"]],
         check: &[
-            (UNKNOWN_PLUGIN, "E8004", 0),
-            (WASM_PLUGIN, "PLUGIN", 0),
-            (GRAMMAR_PLUGIN, "E8004", 0),
+            (UNKNOWN_PLUGIN, "E8004", 3),
+            (WASM_PLUGIN, "PLUGIN", 2),
+            (GRAMMAR_PLUGIN, "E8004", 2),
             (PYTHON_PLUGINS, "PLUGIN", 21),
-            (UC_PLUGIN_IMPORT, "E8004", 0),
-            (MISSPELLED_PLUGIN, "E8004", 0),
-            (MISSPELLED_PLUGIN_CONFIG, "E8004", 0),
-            (LAZY_BALANCE_EXTENDED, "E8004", 0),
-            (LAZY_CURRENCIES_USED, "E8004", 0),
-            (LAZY_TAG_FROM_EVENTS, "E8004", 0),
-            (WILEYKESTNER_PLUGIN, "E8004", 0),
-            (BUDGET_FREEDOM, "E8004", 0),
-            (LIMA_GRAMMAR_PLUGIN, "E8004", 0),
-            (LIMA_PLUGIN, "E8004", 0),
-            (LIMA_PLUGIN_CONFIG, "E8004", 0),
+            (UC_PLUGIN_IMPORT, "E8004", 1),
+            (MISSPELLED_PLUGIN, "E8004", 1),
+            (MISSPELLED_PLUGIN_CONFIG, "E8004", 1),
+            (LAZY_BALANCE_EXTENDED, "E8004", 3),
+            (LAZY_CURRENCIES_USED, "E8004", 1),
+            (LAZY_TAG_FROM_EVENTS, "E8004", 1),
+            (WILEYKESTNER_PLUGIN, "E8004", 5),
+            (BUDGET_FREEDOM, "E8004", 4),
+            (LIMA_GRAMMAR_PLUGIN, "E8004", 2),
+            (LIMA_PLUGIN, "E8004", 1),
+            (LIMA_PLUGIN_CONFIG, "E8004", 1),
         ],
         surface: &[
             (LAZY_BALANCE_EXTENDED, "E8006", 3),
@@ -151,8 +151,8 @@ const ALLOWED: &[Allowed] = &[
     },
     Allowed {
         surfaces: &[SINGLE_SOURCE, VFS],
-        check: &[(WASM_PLUGIN, "PLUGIN", 0), (PYTHON_PLUGINS, "PLUGIN", 21)],
-        surface: &[(WASM_PLUGIN, "PLUGIN", 0), (PYTHON_PLUGINS, "E8002", 0)],
+        check: &[(WASM_PLUGIN, "PLUGIN", 2), (PYTHON_PLUGINS, "PLUGIN", 21)],
+        surface: &[(WASM_PLUGIN, "PLUGIN", 2), (PYTHON_PLUGINS, "E8002", 12)],
         reason: "No disk: a plugin named by a relative path (`passthrough.wasm`, \
                  `./error_plugin.py`) is read from the disk, next to the ledger, and a \
                  source string or a file map has no place on it.",
@@ -184,31 +184,52 @@ const ALLOWED: &[Allowed] = &[
                  which read no directory.",
     },
     Allowed {
-        surfaces: &[
-            &[
-                "wasm validateSource",
-                "wasm ParsedLedger",
-                "wasm ParsedLedger fromCache",
-                "ffi validate",
-            ],
-            VFS,
-        ],
+        surfaces: &[&["ffi validate"]],
         check: &[],
         surface: &[(DOC_EXPLICIT, "E8001", 9)],
-        reason: "No disk: a relative `document` path resolves next to the ledger's \
-                 file, and these surfaces are given no file on disk to resolve it \
-                 against (`ffi load` is, by its `filename`, and agrees).",
+        reason: "No file: a relative `document` path resolves next to the ledger's \
+                 file, and `validate` is given a source and no filename to resolve it \
+                 against, so the path is reported missing rather than looked up in the \
+                 working directory (#2650; `ffi load` is given a `filename`, and \
+                 agrees). The file-map surfaces resolve it next to the entry's key and \
+                 find it in the map, and the WASM source-string surfaces do not look \
+                 for documents (below).",
     },
     Allowed {
-        surfaces: &[
-            &[
-                "wasm validateSource",
-                "wasm ParsedLedger",
-                "wasm ParsedLedger fromCache",
-                "ffi validate",
-            ],
-            VFS,
+        surfaces: &[&[
+            "wasm validateSource",
+            "wasm ParsedLedger",
+            "wasm ParsedLedger fromCache",
+        ]],
+        check: &[
+            (UC_DOC_MISSING_FILE, "E8001", 2),
+            (FAVA_EXAMPLE, "E8001", 80),
+            (FAVA_EXAMPLE, "E8001", 81),
+            (FAVA_EXAMPLE, "E8001", 83),
+            (LIMA_FULL, "E8001", 88),
+            (LIMA_DOC_LINKS, "E8001", 1),
+            (LIMA_DOC_NO_TAGS_LINKS, "E8001", 1),
+            (LIMA_DOC_TAGS, "E8001", 2),
+            (LIMA_GRAMMAR_DOCUMENT, "E8001", 2),
+            (LIMA_METADATA_OTHER, "E8001", 22),
+            (LIMA_ENTRY_DOCUMENT, "E8001", 1),
+            (SYNTAX_EDGE_CASES, "E8001", 298),
+            (LIMA_C_DOC_LINKS, "E8001", 1),
+            (LIMA_C_DOC_NO_TAGS_LINKS, "E8001", 1),
+            (LIMA_C_DOC_TAGS, "E8001", 2),
+            (LIMA_C_GRAMMAR_DOCUMENT, "E8001", 2),
+            (LIMA_C_METADATA_OTHER, "E8001", 22),
         ],
+        surface: &[],
+        reason: "No filesystem: a WASM source string comes with no file to resolve a \
+                 `document` path next to and no disk to look it up on (on \
+                 wasm32-unknown-unknown every lookup answers no), so these surfaces \
+                 do not look for documents, rather than report every existing one \
+                 missing (#3621). `validateWithHost` asks its host, and the file-map \
+                 surfaces their map.",
+    },
+    Allowed {
+        surfaces: &[&["ffi validate"], VFS],
         check: &[
             (UC_DOC_MISSING_FILE, "E8001", 2),
             (FAVA_EXAMPLE, "E8001", 80),
@@ -367,6 +388,17 @@ const DOC_DISCOVERY_UNKNOWN: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_unknown.beancount";
 const DOC_EXPLICIT: &str =
     "crates/rustledger-loader/tests/fixtures/doc_discovery_with_explicit.beancount";
+// `document` directives naming a file that does not exist, most by an
+// absolute path (`/statement.pdf`).
+const LIMA_DOC_LINKS: &str = "tests/fixtures/lima-tests/Document.DocumentLinks.beancount";
+const LIMA_DOC_NO_TAGS_LINKS: &str =
+    "tests/fixtures/lima-tests/Document.DocumentNoTagsLinks.beancount";
+const LIMA_DOC_TAGS: &str = "tests/fixtures/lima-tests/Document.DocumentTags.beancount";
+const LIMA_GRAMMAR_DOCUMENT: &str =
+    "tests/fixtures/lima-tests/LexerAndParserErrors.GrammarExceptionsDocument.beancount";
+const LIMA_METADATA_OTHER: &str = "tests/fixtures/lima-tests/MetaData.MetadataOther.beancount";
+const LIMA_ENTRY_DOCUMENT: &str = "tests/fixtures/lima-tests/ParserEntryTypes.Document.beancount";
+const SYNTAX_EDGE_CASES: &str = "tests/fixtures/syntax-edge-cases.beancount";
 const OPTION_LIST: &str = "tests/fixtures/lima-tests/ParserOptions.OptionListValue.beancount";
 const PATH_TRAVERSAL: &str = "crates/rustledger-loader/tests/fixtures/path_traversal.beancount";
 const CYCLE_A: &str = "crates/rustledger-loader/tests/fixtures/cycle_a.beancount";
@@ -424,6 +456,16 @@ const LIMA_INCLUDES_INCLUDED: &str =
 const LIMA_OPTIONS: &str = "tests/compatibility/files/parser-lima/examples_data_options.beancount";
 // relative `document` paths to files that do not exist,
 const LIMA_FULL: &str = "tests/compatibility/files/parser-lima/examples_data_full.beancount";
+// parser-lima's copies of the lima-tests `document` fixtures above.
+const LIMA_C_DOC_LINKS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentLinks.beancount";
+const LIMA_C_DOC_NO_TAGS_LINKS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentNoTagsLinks.beancount";
+const LIMA_C_DOC_TAGS: &str =
+    "tests/compatibility/files/parser-lima/test-cases_Document.DocumentTags.beancount";
+const LIMA_C_GRAMMAR_DOCUMENT: &str = "tests/compatibility/files/parser-lima/test-cases_LexerAndParserErrors.GrammarExceptionsDocument.beancount";
+const LIMA_C_METADATA_OTHER: &str =
+    "tests/compatibility/files/parser-lima/test-cases_MetaData.MetadataOther.beancount";
 const FAVA_EXAMPLE: &str = "tests/compatibility/files/fava/tests_data_example.beancount";
 // and includes of an absolute path or of a file above the ledger's directory.
 const LIMA_INCLUDE_ABSOLUTE: &str =

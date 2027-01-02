@@ -499,12 +499,13 @@ pub struct PluginError {
     /// Whether the plugin could not do its work (a config it cannot use, a
     /// pattern it cannot evaluate) and returned its input as it was, rather
     /// than reporting a finding about the ledger. Set with
-    /// [`PluginError::mark_failed`] by the host's native plugins; the host
-    /// reports such an error as a plugin failure.
+    /// [`PluginError::mark_failed`] by the host's native plugins, and by the
+    /// host's Python compat layer for an entry point that raised; the host
+    /// reports such an error as a plugin failure, at the `plugin` directive.
     ///
     /// Never on the wire (`serde(skip)`): the `MessagePack` array a WASM
-    /// guest sends is unchanged, so the ABI is too, and a WASM or Python
-    /// plugin's errors are always findings.
+    /// guest sends is unchanged, so the ABI is too, and a WASM plugin's own
+    /// errors, like a Python plugin's, are always findings.
     #[serde(skip)]
     pub failed: bool,
 }

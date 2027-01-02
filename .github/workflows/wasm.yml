@@ -14,11 +14,19 @@ on:
       - 'crates/rustledger-wasm/**'
       - 'crates/rustledger-parser/**'
       - 'crates/rustledger-core/**'
+      # The wasm32 tests cover code of these crates that behaves differently
+      # on wasm32 (#3621: `Path::exists` answers no to every path there).
+      - 'crates/rustledger-loader/**'
+      - 'crates/rustledger-validate/**'
   pull_request:
     paths:
       - 'crates/rustledger-wasm/**'
       - 'crates/rustledger-parser/**'
       - 'crates/rustledger-core/**'
+      # The wasm32 tests cover code of these crates that behaves differently
+      # on wasm32 (#3621: `Path::exists` answers no to every path there).
+      - 'crates/rustledger-loader/**'
+      - 'crates/rustledger-validate/**'
   workflow_dispatch:
 permissions:
   contents: read

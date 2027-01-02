@@ -430,7 +430,7 @@ fn transaction<'s>(
             .unwrap_or_default()
     };
     let payee = slots.payee().map(nth);
-    let narration = slots.directive_narration().map(nth).unwrap_or_default();
+    let narration = slots.directive_narration().map_or_default(nth);
 
     // The body: postings and metadata lines, to the first line that is not
     // indented content (`parser::is_indented_transaction_body_line`).

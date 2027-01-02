@@ -76,9 +76,12 @@ fn shift_date(date: NaiveDate, days: i64) -> Result<Value, QueryError> {
     let span = jiff::Span::new()
         .try_days(days)
         .map_err(|_| QueryError::Evaluation("date overflow".to_string()))?;
+    // Before year 1 as past 9999 (`python_date`, #3626).
     date.checked_add(span)
+        .ok()
+        .and_then(super::types::python_date)
         .map(Value::Date)
-        .map_err(|_| QueryError::Evaluation("date overflow".to_string()))
+        .ok_or_else(|| QueryError::Evaluation("date overflow".to_string()))
 }
 
 /// `a + b`, or `a - b` with `negate`, on two intervals (#3596, #3602):
@@ -181,6 +184,13 @@ impl Executor<'_> {
     /// whenever it is known; `is_untyped` (in `evaluation.rs`) is the test
     /// for which operand is the untyped one, shared with the compile-time
     /// check that refuses the comparisons no cast can serve.
+    ///
+    /// Always inlined: it runs for every comparison and arithmetic operation
+    /// on every row, and as its own frame between [`Self::evaluate_binary_op`]
+    /// and [`Self::binary_op_on_values`] its call and return cost more than
+    /// the two `is_untyped` tests it exists for (#3631).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn binary_op_on_operands(
         &self,
         op: &BinaryOp,
@@ -275,7 +285,9 @@ impl Executor<'_> {
                 // own `neg()`: one posting with no cost failed the whole of
                 // `SELECT -cost_number`.
                 Value::Null => Ok(Value::Null),
-                Value::Number(n) => Ok(Value::Number(-*n)),
+                // Python's sign rule: negating a zero is a positive zero
+                // (`-Decimal('0.00')` is `0.00`, #3626).
+                Value::Number(n) => Ok(Value::Number(rustledger_core::negate_python(*n))),
                 Value::Integer(i) => Ok(Value::Integer(-*i)),
                 // A bool is an int to bean-query's `-` (#3583): `-TRUE` is -1.
                 Value::Boolean(b) => Ok(Value::Integer(-i64::from(*b))),

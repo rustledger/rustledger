@@ -232,7 +232,7 @@ pub(super) fn convert_transaction_header<'a, N: GreenView<'a>>(
             .unwrap_or_default()
     };
     let payee_str = slots.payee().map(nth);
-    let narration_str = slots.directive_narration().map(nth).unwrap_or_default();
+    let narration_str = slots.directive_narration().map_or_default(nth);
 
     let txn = rustledger_core::directive::Transaction {
         date,

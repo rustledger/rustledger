@@ -51,8 +51,7 @@ fn run(query: &str) -> Result<String, String> {
             result
                 .rows
                 .first()
-                .map(|row| row.iter().map(cell).collect::<Vec<_>>().join("|"))
-                .unwrap_or_default()
+                .map_or_default(|row| row.iter().map(cell).collect::<Vec<_>>().join("|"))
         })
         .map_err(|e| e.to_string())
 }

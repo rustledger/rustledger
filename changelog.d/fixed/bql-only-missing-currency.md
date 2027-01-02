@@ -1,0 +1,1 @@
+- **BQL `only()` of a currency an inventory does not hold is `0` of it**: `only('USD', sum(position))` on an account with no USD is `0 USD`, as in bean-query, where it was `NULL`. `number()` of it is `0` and `currency()` of it `USD`. A `NULL` argument is still `NULL`.

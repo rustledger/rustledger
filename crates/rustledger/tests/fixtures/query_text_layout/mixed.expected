@@ -502,6 +502,91 @@ USD
    date     curr     amount  
 ----------  ----  -----------
 2020-03-20  AAPL   160.00 USD
+### QUERY: SELECT date, entry_meta('nn') AS n ORDER BY date, account, currency, number
+   date     n
+----------  -
+2020-01-01   
+2020-01-01   
+2020-01-05   
+2020-01-05   
+2020-01-06   
+2020-01-06   
+2020-01-10   
+2020-01-10   
+2020-02-01   
+2020-02-01   
+2020-02-01   
+2020-02-01   
+2020-02-15   
+2020-02-15   
+2020-02-15   
+2020-03-01   
+2020-03-01   
+2020-03-01   
+2020-03-10   
+2020-03-10   
+2020-03-10   
+### QUERY: SELECT meta('pm'), any_meta('nn'), entry_meta('lineno') AS l, account ORDER BY date, account, currency, number
+m  a  l             account           
+-  -  --  ----------------------------
+      15  Assets:Bank:Checking        
+      15  Equity:Opening-Balances     
+      19  Expenses:Food:Restaurants   
+      19  Liabilities:CreditCard      
+      24  Expenses:Food:Groceries     
+      24  Liabilities:CreditCard      
+      28  Assets:Bank:Checking        
+      28  Income:Salary               
+      32  Assets:Bank:Checking        
+      32  Assets:Investments:Brokerage
+      32  Assets:Investments:Brokerage
+      32  Assets:Investments:Brokerage
+      38  Expenses:Travel             
+      38  Expenses:Travel             
+      38  Liabilities:CreditCard      
+      43  Assets:Bank:Checking        
+      43  Assets:Crypto               
+      43  Assets:Crypto               
+      48  Assets:Bank:Checking        
+      48  Assets:Investments:Brokerage
+      48  Income:Salary               
+### QUERY: SELECT n, d FROM (SELECT entry_meta('nn') AS n, date AS d) ORDER BY d
+n      d     
+-  ----------
+   2020-01-01
+   2020-01-01
+   2020-01-05
+   2020-01-05
+   2020-01-06
+   2020-01-06
+   2020-01-10
+   2020-01-10
+   2020-02-01
+   2020-02-01
+   2020-02-01
+   2020-02-01
+   2020-02-15
+   2020-02-15
+   2020-02-15
+   2020-03-01
+   2020-03-01
+   2020-03-01
+   2020-03-10
+   2020-03-10
+   2020-03-10
+### QUERY: SELECT account, convert(sum(position), 'USD') AS c, sum(position) AS s GROUP BY account ORDER BY account
+          account                                                      c                                                                                                                    s                                                                        
+----------------------------  ------------------------------------------------------------------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------
+Assets:Bank:Checking          -1401.55 USD                                                                          -1401.55 USD                                                                                                                                     
+Assets:Crypto                  0.00012345 BTC   1.5 ETH                                                              0.00012345 BTC   1.5 ETH                                                                                                                        
+Assets:Investments:Brokerage   5 GOOG   1440.00 USD                                                                  7 AAPL { 150.25 USD}   2 AAPL { 155.00 USD}   5 GOOG { 1200.50 USD}                                                                             
+Equity:Opening-Balances       -1234.56 USD                                                                          -1234.56 USD                                                                                                                                     
+Expenses:Food:Groceries        12.345 EUR                                                                            12.345 EUR                                                                                                                                      
+Expenses:Food:Restaurants        45.50 USD                                                                             45.50 USD                                                                                                                                     
+Expenses:Travel                20.00 CHF   1000 JPY                                                                  20.00 CHF   1000 JPY                                                                                                                            
+Income:Salary                 -5029.25 USD                                                                          -5029.25 USD                                                                                                                                     
+Liabilities:CreditCard          -89.18 USD                                                                            -89.18 USD                                                                                                                                     
+### QUERY: SELECT convert(sum(position), 'USD') AS c WHERE account = 'Assets:Empty' GROUP BY account
 ### QUERY: BALANCES
           account                                                                              SUM((position))                                                                 
 ----------------------------  -------------------------------------------------------------------------------------------------------------------------------------------------

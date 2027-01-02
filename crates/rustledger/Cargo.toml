@@ -74,14 +74,13 @@ dhat = { workspace = true, optional = true }
 pprof = { workspace = true, optional = true }
 # Global allocator for the `rledger` binary (default-on `mimalloc` feature).
 #
-# `v2` selects mimalloc 2.x. Since libmimalloc-sys 0.1.45 the crate builds
-# mimalloc 3.x unless this feature is set, and every release before 0.25
-# shipped 3.x. On the shipped PGO binary (moox, 10K/100K/1M native and FIFO
-# ledgers; check, report balances, a running-balance query, cold and warm)
-# 2.x was 2-11% faster in every cell and lighter at 10K-100K; its one cost
-# is a higher peak RSS on a cold 1M-transaction load (FIFO 1M: 1.26 GB vs
-# 0.89 GB). Re-measure before dropping it, e.g. when bumping the crate.
-mimalloc = { version = "0.1", optional = true, features = ["v2"] }
+# mimalloc 3.x (the crate's version follows the C library's since 3.0; the
+# 0.1 line with its `v2` feature was 2.x, shipped in 0.25 after #3298).
+# Re-measured for #3618 (release profile, 10K/100K/1M native and FIFO
+# ledgers, `check` cold and warm): 3.7.3 has a lower peak RSS in every cell,
+# by up to a third (FIFO 1M: 1.16 GB vs 0.76 GB), at a cost of about 1-3%
+# time. Re-measure when bumping the crate.
+mimalloc = { version = "3", optional = true }
 rustledger-core.workspace = true
 # Exact totals past `Decimal`'s range in `rledger doctor region` (#2572); the
 # same version core and booking already use.

@@ -19,10 +19,17 @@ impl Executor<'_> {
             ));
         }
 
-        let val = args[0].clone();
+        // A bool is an int to Python's `round` (#3626): `round(TRUE)` is 1.
+        let val = match &args[0] {
+            Value::Boolean(b) => Value::Integer(i64::from(*b)),
+            other => other.clone(),
+        };
         let decimals: i64 = if args.len() == 2 {
             match &args[1] {
                 Value::Integer(i) => *i,
+                // A bool is an int to Python's `round` (#3626):
+                // `round(number, TRUE)` is to one place, as in bean-query.
+                Value::Boolean(b) => i64::from(*b),
                 _ => {
                     return Err(QueryError::Type(
                         "ROUND second arg must be integer".to_string(),

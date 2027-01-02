@@ -7,17 +7,27 @@
 #   ; ASSERT: error_count == 0
 #   ; ASSERT: check_stderr !contains "ambiguous"
 #   ; ASSERT: check_stderr contains "warning"
+#   ; ASSERT: check_stdout contains "Potential duplicate"
 #   ; ASSERT: query "SELECT DISTINCT account" contains "Equity:Currency:USD"
 #   ; ASSERT: query "SELECT DISTINCT account" row_count == 4
 #
 # Files without ASSERT comments fall back to exit-code-only checking (exit 0 = pass).
 #
-# Usage: ./scripts/test-regressions.sh [rledger-binary]
+# Usage: ./scripts/test-regressions.sh [rledger-binary [FILE...]]
+#
+# With FILEs, runs those ledgers instead of tests/regressions/issue-*.beancount
+# (CI runs the example plugins' `example.beancount` ledgers this way, #3624).
 
 set -e
 
 RLEDGER="${1:-./target/release/rledger}"
+shift || true
 TESTS_DIR="tests/regressions"
+if [ "$#" -gt 0 ]; then
+  TEST_FILES=("$@")
+else
+  TEST_FILES=("$TESTS_DIR"/issue-*.beancount)
+fi
 PASSED=0
 FAILED=0
 FAILED_TESTS=""
@@ -35,7 +45,7 @@ fi
 
 echo "Running regression tests..."
 echo "Binary: $RLEDGER"
-echo "Tests:  $TESTS_DIR"
+echo "Tests:  ${TEST_FILES[*]}"
 echo ""
 
 # Run a query and validate it succeeded. Sets query_out on success.
@@ -90,22 +100,30 @@ run_assertion() {
     return 0
   fi
 
-  # check_stderr contains "TEXT"
-  if [[ $assertion =~ ^check_stderr\ +contains\ +\"(.+)\"$ ]]; then
-    local pattern="${BASH_REMATCH[1]}"
-    if ! echo "$check_stderr" | grep -qF -- "$pattern"; then
-      echo "    FAIL: stderr should contain \"$pattern\""
+  # check_stderr / check_stdout contains "TEXT" (`check` prints its
+  # diagnostics, warnings included, on stdout)
+  if [[ $assertion =~ ^check_(stderr|stdout)\ +contains\ +\"(.+)\"$ ]]; then
+    local stream="${BASH_REMATCH[1]}"
+    local pattern="${BASH_REMATCH[2]}"
+    local text="$check_stderr"
+    [ "$stream" = stdout ] && text="$check_stdout"
+    if ! echo "$text" | grep -qF -- "$pattern"; then
+      echo "    FAIL: $stream should contain \"$pattern\""
+      echo "    $stream: $(head -5 <<<"$text")"
       return 1
     fi
     return 0
   fi
 
-  # check_stderr !contains "TEXT"
-  if [[ $assertion =~ ^check_stderr\ +\!contains\ +\"(.+)\"$ ]]; then
-    local pattern="${BASH_REMATCH[1]}"
-    if echo "$check_stderr" | grep -qF -- "$pattern"; then
-      echo "    FAIL: stderr should NOT contain \"$pattern\""
-      echo "    found: $(grep -F -- "$pattern" <<<"$check_stderr" | head -3)"
+  # check_stderr / check_stdout !contains "TEXT"
+  if [[ $assertion =~ ^check_(stderr|stdout)\ +\!contains\ +\"(.+)\"$ ]]; then
+    local stream="${BASH_REMATCH[1]}"
+    local pattern="${BASH_REMATCH[2]}"
+    local text="$check_stderr"
+    [ "$stream" = stdout ] && text="$check_stdout"
+    if echo "$text" | grep -qF -- "$pattern"; then
+      echo "    FAIL: $stream should NOT contain \"$pattern\""
+      echo "    found: $(grep -F -- "$pattern" <<<"$text" | head -3)"
       return 1
     fi
     return 0
@@ -168,16 +186,22 @@ run_assertion() {
   return 1
 }
 
-for f in "$TESTS_DIR"/issue-*.beancount; do
+for f in "${TEST_FILES[@]}"; do
   if [ ! -f "$f" ]; then
-    # The glob matched nothing. A regression suite that finds no tests must
-    # not pass (AGENTS.md: availability-gated tests fail loudly).
-    echo "No regression tests found in $TESTS_DIR" >&2
+    # The glob matched nothing, or a named file is missing. A suite that
+    # finds no tests must not pass (AGENTS.md: availability-gated tests fail
+    # loudly).
+    echo "No such test ledger: $f" >&2
     exit 1
   fi
 
   BASENAME=$(basename "$f")
-  ISSUE_NUM=$(echo "$BASENAME" | sed 's/issue-\([0-9]*\).*/\1/')
+  if [[ $BASENAME == issue-* ]]; then
+    LABEL="#$(echo "$BASENAME" | sed 's/issue-\([0-9]*\).*/\1/')"
+  else
+    # Not an issue file: label it by its path.
+    LABEL=$f
+  fi
 
   # Extract ASSERT lines from the file
   assertions=()
@@ -198,12 +222,12 @@ for f in "$TESTS_DIR"/issue-*.beancount; do
   if [ ${#assertions[@]} -eq 0 ]; then
     # No assertions — fall back to exit-code-only
     if [ "$check_exit" -eq 0 ]; then
-      echo "✓ #$ISSUE_NUM passed (exit-code only)"
+      echo "✓ $LABEL passed (exit-code only)"
       PASSED=$((PASSED + 1))
     else
-      echo "✗ #$ISSUE_NUM FAILED (exit $check_exit)"
+      echo "✗ $LABEL FAILED (exit $check_exit)"
       FAILED=$((FAILED + 1))
-      FAILED_TESTS="$FAILED_TESTS #$ISSUE_NUM"
+      FAILED_TESTS="$FAILED_TESTS $LABEL"
     fi
   else
     # Run each assertion
@@ -215,12 +239,12 @@ for f in "$TESTS_DIR"/issue-*.beancount; do
     done
 
     if [ "$test_failed" -eq 0 ]; then
-      echo "✓ #$ISSUE_NUM passed (${#assertions[@]} assertions)"
+      echo "✓ $LABEL passed (${#assertions[@]} assertions)"
       PASSED=$((PASSED + 1))
     else
-      echo "✗ #$ISSUE_NUM FAILED"
+      echo "✗ $LABEL FAILED"
       FAILED=$((FAILED + 1))
-      FAILED_TESTS="$FAILED_TESTS #$ISSUE_NUM"
+      FAILED_TESTS="$FAILED_TESTS $LABEL"
     fi
   fi
 done

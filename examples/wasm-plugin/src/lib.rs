@@ -26,60 +26,14 @@
 use rustledger_plugin_types::*;
 
 // ============================================================================
-// Required Exports
+// Entry Point
 // ============================================================================
 
-/// Allocate memory in WASM linear memory.
-#[no_mangle]
-pub extern "C" fn alloc(size: u32) -> *mut u8 {
-    let layout = std::alloc::Layout::from_size_align(size as usize, 1).unwrap();
-    unsafe { std::alloc::alloc(layout) }
-}
-
-/// Free memory in WASM linear memory.
-#[no_mangle]
-pub extern "C" fn dealloc(ptr: *mut u8, size: u32) {
-    let layout = std::alloc::Layout::from_size_align(size as usize, 1).unwrap();
-    unsafe { std::alloc::dealloc(ptr, layout) }
-}
-
-/// Plugin entry point.
-#[no_mangle]
-pub extern "C" fn process(input_ptr: u32, input_len: u32) -> u64 {
-    let input_bytes =
-        unsafe { std::slice::from_raw_parts(input_ptr as *const u8, input_len as usize) };
-
-    let input: PluginInput = match rmp_serde::from_slice(input_bytes) {
-        Ok(i) => i,
-        Err(e) => return pack_error(&format!("Failed to deserialize: {}", e)),
-    };
-
-    let output = process_directives(input);
-
-    let output_bytes = match rmp_serde::to_vec(&output) {
-        Ok(b) => b,
-        Err(e) => return pack_error(&format!("Failed to serialize: {}", e)),
-    };
-
-    let output_ptr = alloc(output_bytes.len() as u32);
-    unsafe {
-        std::ptr::copy_nonoverlapping(output_bytes.as_ptr(), output_ptr, output_bytes.len());
-    }
-
-    ((output_ptr as u64) << 32) | (output_bytes.len() as u64)
-}
-
-fn pack_error(message: &str) -> u64 {
-    let output = PluginOutput {
-        ops: Vec::new(),
-        errors: vec![PluginError::error(message)],
-    };
-    let bytes = rmp_serde::to_vec(&output).unwrap_or_default();
-    let ptr = alloc(bytes.len() as u32);
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-    }
-    ((ptr as u64) << 32) | (bytes.len() as u64)
+// Generates the exports the host calls (`alloc`, `process`, and
+// `__rustledger_abi_version`, which the host checks before running the
+// plugin) and the MessagePack decoding/encoding around `process_directives`.
+wasm_plugin_main! {
+    process: process_directives,
 }
 
 // ============================================================================

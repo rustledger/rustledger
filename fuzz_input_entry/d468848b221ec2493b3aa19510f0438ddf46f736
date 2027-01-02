@@ -1,1 +1,0 @@
-{"type":"transaction","dae":"-01","postings":[{"account":"","its":{"number":"3","currency":""},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"60.0","total":"1.00"},"date":"201"}},{"account":"@ah","":{"rency":"VEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":".0","total":".00"}}}]}

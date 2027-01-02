@@ -1,0 +1,2 @@
+SELECT	(E OVER ( ORDER BY d, c, u, r,     N
+

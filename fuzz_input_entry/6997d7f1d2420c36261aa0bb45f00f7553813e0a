@@ -1,0 +1,1 @@
+{"type":"transaction","date":"2024-02-1","postings":[{"account":"Aker","units":{"number":"35.111111121288511112","currency":"uVEA"},"cost":{"number":{"kind":"per_unit_from_total","per_unit":"62.44444444444444444444444640","total":"111115110010"},"currency":""}}]}

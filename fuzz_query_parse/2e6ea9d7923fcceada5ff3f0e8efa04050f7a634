@@ -1,0 +1,2 @@
+SELECT b OVER (ORDER BY _
+   a

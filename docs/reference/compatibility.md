@@ -250,11 +250,13 @@ quotient leaves a residual:
   Assets:Cash  -10 USD             ;   then does not balance (-1E-27 USD)
 ```
 
-No stored number balances a quotient that does not terminate exactly, and
-the exact balance check (#1240) sees the last digit even where beancount's
-28-digit weight rounds it away (`EUR @ 17374 USD` against `-3552760 USD`
-books `204.4871647289052607344307586 EUR`, `8.36E-23 USD` short). So the
-check judges a number booking solved by whether it is the correctly rounded
+No stored number balances a quotient that does not terminate exactly. The
+balance check sums the residual as beancount does, in posting order to 28
+significant digits, which rounds many such misses away (`EUR @ 17374 USD`
+against `-3552760 USD` books `204.4871647289052607344307586 EUR`, exactly
+`8.36E-23 USD` short, which 28 digits round to `3552760`), but not every one:
+a solved number keeps at most 28 places where beancount's keeps 28
+significant digits. So the check judges a number booking solved by whether it is the correctly rounded
 exact solution: each solved posting allows `½ ulp(number) × |factor|` in
 the currency its weight lands in, where the factor turns the number into
 that currency (1 for units alone; the price or per-unit cost for units; the
@@ -263,11 +265,16 @@ which of a posting's numbers it solved, so the factor is that number's own
 (#3423): a price solved against units of 15 or more digits keeps only the
 places a 28-place scale leaves it, and its rounding is allowed in full
 (`9024964022381449 EUR @ USD` against `-49 USD`, which beancount accepts as
-well). A posting a plugin passed back through its wire format carries only
+well). A correctly rounded solved number passes even where beancount's own
+28-digit product of it leaves a residual: `LOT {124751 USD}` solved against
+`5335977 USD` and `-8443008 USD` books `24.90586047406433615762599097 LOT`
+in both, and bean-check reports `(-0.000000000000000000001 USD)` for its own
+interpolation. A posting a plugin passed back through its wire format carries only
 the `__automatic__` mark, which does not say which number was solved; where
 its weight is a product of two, the smaller allowance is taken, never more
 than the true one. Numbers the author wrote allow nothing, so an imbalance
-among them past the 28th digit is still reported (#3421).
+among them that beancount's arithmetic finds is still reported (#1240,
+#3421).
 
 The `sellgains` plugin compares a sale's priced value with its proceeds
 using the same allowance (#3427). Its difference also contains how far the
@@ -1013,11 +1020,11 @@ The same holds for a lot bought at a total or compound cost
 (<span v-pre>`{{1525.49 USD}}`</span>, `{286.04 # 2.75 USD}`) and later sold whole: rustledger
 weighs the sale at the lot's exact total, beancount at its per-unit cost
 (rounded to 28 significant digits) times the units, and the balance is
-checked exactly.
+checked on those weights.
 Two consequences:
 
-- A sale balanced to the edge of its tolerance balances in both. Its exact
-  residual is compared, never one inflated by the rounded per-unit cost (a
+- A sale balanced to the edge of its tolerance balances in both. Its
+  residual from the lot's total is compared, never one inflated by the rounded per-unit cost (a
   whole sale of `19.25 VTI {94.94 # 3.83 USD}` beside another lot, residual
   exactly `-0.005` against a tolerance of `0.005`, was reported unbalanced
   here).

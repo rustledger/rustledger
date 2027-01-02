@@ -2382,6 +2382,17 @@ fn interpolate_inner(
         let Some(weight) = crate::price_weight(units.number, price_number, kind) else {
             return Err(InterpolationError::Unrepresentable { currency });
         };
+        // A product `Decimal` rounded (#3460), noted as the scan notes one
+        // with its currency written, so an elided leg solved from a residual
+        // that is zero only by that rounding is judged the same way
+        // (`refuse_underflowed_residual`). `price_weight` succeeded, so a
+        // `None` here is the rounding, not an overflow. An `@@` total weighs
+        // `total × signum`, which is exact.
+        if matches!(kind, rustledger_core::PriceKind::Unit)
+            && rustledger_core::checked_mul_exact(units.number.abs(), price_number).is_none()
+        {
+            note_rounding(&mut rounded, &currency);
+        }
         rollback.touch(transaction, idx);
         let annotation = rustledger_core::PriceAnnotation {
             kind,

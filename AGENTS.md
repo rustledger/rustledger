@@ -533,7 +533,7 @@ rledger aims for full Python beancount compatibility on **correct behavior**, bu
 
 Each Python bug we encounter falls into one of three buckets:
 
-1. **Fixable** — we deviate, stay stricter or more correct than Python. Examples: cost-spec precision (beanquery#275, fixed in #1106 / #1113), `FIRST` aggregator short-circuit (beanquery#279, we evaluate eagerly), empty-aggregate quirk (beanquery#1055, we return the SQL identity), elided-zero-to-unopened-account check (Python #877-equivalent, we catch via two-phase validation), over-precise balance residuals beyond `rust_decimal`'s ~28–29-significant-digit ceiling (#1240 — a two-tier validator recomputes the residual in `BigDecimal`; see Decimal Precision below).
+1. **Fixable** — we deviate, stay stricter or more correct than Python. Examples: cost-spec precision (beanquery#275, fixed in #1106 / #1113), `FIRST` aggregator short-circuit (beanquery#279, we evaluate eagerly), empty-aggregate quirk (beanquery#1055, we return the SQL identity), elided-zero-to-unopened-account check (Python #877-equivalent, we catch via two-phase validation), over-precise balance residuals beyond `rust_decimal`'s ~28–29-significant-digit ceiling (#1240 — a two-tier validator recomputes the residual in beancount's own 28-significant-digit arithmetic, which a `rust_decimal` cannot hold at every exponent; see Decimal Precision below).
 
 1. **Not fixable locally** — we match Python and document the limitation. Example: an amount *literal* written with more than ~28–29 significant digits is rounded on parse (`rust_decimal`'s coefficient ceiling); no real ledger contains them, and a recovery side channel was prototyped and rejected (see Decimal Precision below). Over-precise *residuals* are a separate, already-fixed case (above).
 
@@ -787,22 +787,29 @@ Before marking the PR as ready:
 ### Decimal Precision (#1240 — resolved via two-tier validation)
 
 `rustledger-core::Decimal` is `rust_decimal::Decimal` (16 bytes, `Copy`, ~28–29
-significant digits), kept as-is for hot-path speed. Python's `decimal.Decimal` is
-arbitrary precision, so a balance **residual** born from products of
-normal-precision inputs can require more digits than `rust_decimal` can hold.
+significant digits), kept as-is for hot-path speed. Python's `decimal` keeps 28
+significant digits at any exponent, where `rust_decimal` stops at 28 decimal
+places, so a balance **residual** born from products of normal-precision inputs
+can need digits `rust_decimal` cannot hold.
 Historically rledger rounded such a residual to zero and called the transaction
 balanced where Python flagged an imbalance — e.g.
 `beancount-lazy-plugins/tests_data_output_some_fund_output.beancount`, where
 Python detects a `2.19×10⁻²⁵ USD` residual.
 
 **Resolved** by a two-tier check in the balance validator
-(`validate_transaction_balance` in `rustledger-validate`): it computes the fast
-residual via `rustledger_booking::calculate_residual` (`rust_decimal`); when that
-is non-zero it escalates to `rustledger_booking::calculate_residual_precise`,
-which recomputes the residual in `BigDecimal` from each posting's exact
-(≤28–29-digit) inputs.
-`rledger check` now reports that residual (`2.187500000E-25 USD`) — at full
-hot-path speed for ordinary ledgers, with no change to the `Decimal` type.
+(`validate_transaction_balance` in `rustledger-validate`). The fast tier,
+`rustledger_booking::residual_is_zero`, sums the weights in `rust_decimal` and
+passes a transaction whose residual is exactly zero with every product exact.
+Anything else escalates to `rustledger_booking::calculate_residual_beancount_with_allowance`,
+which recomputes the residual as beancount does: in posting order, in Python's
+default `decimal` context (`rustledger_core::PyDecimal`: each product and each
+sum rounded half-even to 28 *significant* digits, no exponent floor). It keeps
+what a `rust_decimal` cannot hold (a `1E-29` residual, #3460) and loses what
+Python loses (`1000 USD`, a `1E-29 USD` product, `-1000 USD` balances, as
+bean-check finds). Booking's underflow refusal reads the same residual
+(`python_residual`, #3623), so the two cannot disagree.
+`rledger check` now reports the #1240 residual as bean-check does (`2E-25 USD`) — at full hot-path speed for
+ordinary ledgers, with no change to the `Decimal` type.
 
 **Remaining limitation (a non-issue):** a single amount *literal* written with
 more than ~28–29 significant digits is still rounded when parsed, unless

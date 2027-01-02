@@ -718,6 +718,21 @@ impl PyDecimal {
         Self(PyNum::from_decimal(d))
     }
 
+    /// The number beancount reads for a ledger number written as `d`.
+    ///
+    /// beancount's parser reads the digits exactly (`Decimal(text)`) and
+    /// applies a leading `-` as Python's unary minus, which rounds to the
+    /// context like any operation. So a positive number is exact and a
+    /// negative one keeps 28 significant digits: `-11.000000000000000000000000021`
+    /// reads as `-11.00000000000000000000000002` (bean-check 3.2.3), where a
+    /// `Decimal` holds all 29. Only a number of more than 28 significant
+    /// digits differs from [`PyDecimal::from_decimal`].
+    #[must_use]
+    pub fn from_ledger_number(d: Decimal) -> Self {
+        let n = PyNum::from_decimal(d);
+        Self(if n.neg { py_fix(n) } else { n })
+    }
+
     /// `self × rhs`, rounded to 28 significant digits.
     #[must_use]
     pub fn mul(&self, rhs: &Self) -> Self {
@@ -1373,6 +1388,18 @@ mod tests {
             .add(&tiny.mul(&tiny).mul(&py("10000000000000000000")));
         assert_eq!(sum.to_bigdecimal(), big("1.5"));
         assert!(PyDecimal::default().is_zero());
+        // A negated literal is rounded, a positive one is not (bean-check
+        // 3.2.3 reads `-11.000000000000000000000000021` as
+        // `-11.00000000000000000000000002`).
+        let lit = |text: &str| Decimal::from_str_exact(text).unwrap();
+        assert_eq!(
+            PyDecimal::from_ledger_number(lit("-11.000000000000000000000000021")).to_bigdecimal(),
+            big("-11.00000000000000000000000002")
+        );
+        assert_eq!(
+            PyDecimal::from_ledger_number(lit("11.000000000000000000000000021")).to_bigdecimal(),
+            big("11.000000000000000000000000021")
+        );
     }
 
     /// `py_mul` against Python's own products (`Decimal(a) * Decimal(b)` in the

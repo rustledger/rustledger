@@ -5789,8 +5789,10 @@ mod check_parity {
         ] {
             let codes: Vec<(Option<&str>, Option<u32>)> =
                 errors.iter().map(|e| (e.code.as_deref(), e.line)).collect();
+            // At the `plugin` line, as `rledger check` reports it (#3624).
             assert!(
-                codes.contains(&(Some("E8005"), None)) || codes.contains(&(Some("E8004"), None)),
+                codes.contains(&(Some("E8005"), Some(1)))
+                    || codes.contains(&(Some("E8004"), Some(1))),
                 "{surface}: the plugin error: {errors:?}"
             );
             assert_eq!(

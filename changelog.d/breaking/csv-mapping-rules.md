@@ -1,1 +1,0 @@
-- **`CsvConfig` gains `mapping_rules`**: exhaustive Rust struct literals need `mapping_rules: Vec::new()` or `..CsvConfig::default()`. Existing `mappings` pairs, builder calls and string-only TOML configurations need no changes (#3431).

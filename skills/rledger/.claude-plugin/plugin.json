@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "rledger",
   "displayName": "rustledger",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "Agent skill that teaches Claude to drive the rledger CLI (rustledger, a fast Rust implementation of Beancount): check, BQL queries, format, reports, imports, and fixes for Beancount errors.",
   "author": {
     "name": "rustledger",

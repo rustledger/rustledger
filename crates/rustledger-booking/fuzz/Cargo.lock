@@ -698,7 +698,7 @@ checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustledger-booking"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bigdecimal",
  "rust_decimal",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "rustledger-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bigdecimal",
  "imbl",

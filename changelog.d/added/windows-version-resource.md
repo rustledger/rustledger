@@ -1,1 +1,0 @@
-- **Windows executables carry version information**: `rledger.exe`, `rledger-lsp.exe` and `ag-rledger.exe` now have a Windows version resource (Properties, Details): product name `rustledger`, a description of each program, and the version `--version` reports. The SignPath Foundation signs only files that name their product and version (#3355).

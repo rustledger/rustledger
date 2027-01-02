@@ -1,1 +1,0 @@
-- **`rledger report networth` rejects unknown periods**: accepts only daily, weekly, monthly, and yearly; monthly remains the default (#3435).

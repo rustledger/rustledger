@@ -93,6 +93,12 @@ fn assert_linear(n: usize, query: impl Fn(usize) -> String, expected: &str, shap
 /// The fuzzer's inputs that hung execute to their error: the function is
 /// unknown, which bean-query words `no function matches "dect(int, bool,
 /// ...)" name and argument types`.
+///
+/// As written, each input holds text shaped `YYYY-MM-DD` that is no date
+/// (`1615-30-00`), which is a parse error, as bean-query's grammar reads
+/// that shape as a date and `datetime.date` refuses it. With every `-`
+/// spaced, the same text is the subtraction it was read as before, so the
+/// typing the inputs hung in still runs.
 #[test]
 fn test_typing_fuzz_regressions_finish() {
     let directives = ledger();
@@ -104,7 +110,13 @@ fn test_typing_fuzz_regressions_finish() {
             continue;
         }
         let input = std::fs::read_to_string(&path).expect("utf-8 input");
-        let error = error_of(&directives, &input);
+        let refused = parse(&input).expect_err("a date-shaped token that is no date");
+        assert!(
+            refused.to_string().contains("invalid date"),
+            "{}: {refused}",
+            path.display()
+        );
+        let error = error_of(&directives, &input.replace('-', " - "));
         assert!(
             error.contains(r#"no function matches "dect("#),
             "{}: {error}",

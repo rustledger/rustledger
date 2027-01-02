@@ -219,6 +219,39 @@ pub fn python_date(date: NaiveDate) -> Option<NaiveDate> {
     (date.year() >= 1).then_some(date)
 }
 
+/// The date `year-month-day` as Python's `datetime.date(year, month, day)`
+/// makes it, or the `ValueError` message it raises: `year must be in
+/// 1..9999, not 0`, `month must be in 1..12, not 13`, `day 30 must be in
+/// range 1..29 for month 2 in year 2024`.
+///
+/// Every BQL date built from its parts goes through this (the date literal,
+/// `date(y, m, d)`, `date(str)`), so the year range is [`python_date`]'s
+/// and the rest is the calendar's.
+///
+/// # Errors
+///
+/// Python's message for the first part out of range, year, month, then day.
+pub fn python_ymd(year: i64, month: i64, day: i64) -> Result<NaiveDate, String> {
+    let first_of_year = i16::try_from(year)
+        .ok()
+        .and_then(|y| NaiveDate::new(y, 1, 1).ok())
+        .and_then(python_date)
+        .ok_or_else(|| format!("year must be in 1..9999, not {year}"))?;
+    let first_of_month = i8::try_from(month)
+        .ok()
+        .filter(|m| (1..=12).contains(m))
+        .and_then(|m| NaiveDate::new(first_of_year.year(), m, 1).ok())
+        .ok_or_else(|| format!("month must be in 1..12, not {month}"))?;
+    let days = first_of_month.days_in_month();
+    i8::try_from(day)
+        .ok()
+        .filter(|d| (1..=days).contains(d))
+        .and_then(|d| NaiveDate::new(first_of_month.year(), first_of_month.month(), d).ok())
+        .ok_or_else(|| {
+            format!("day {day} must be in range 1..{days} for month {month} in year {year}")
+        })
+}
+
 /// An interval's cell text, the one every text surface prints (the CLI's
 /// text and CSV cells, WASM, `str()`): its non-zero fields, largest first,
 /// `1 day`, `-2 months`, `1 year 1 month 1 day`; `0 days` for none.

@@ -925,7 +925,10 @@ use crate::types::{Error, LedgerOptions};
 /// v191: loader unchanged; a `Ledger`'s errors and booked directives move
 /// (#3623): an elided posting beside a rounded product whose residual
 /// beancount's arithmetic also finds zero is solved, where v184 refused it.
-pub const CACHE_VERSION: u32 = 191;
+/// v192: loader unchanged; a `Ledger`'s errors move: the balance check sums
+/// the residual in beancount's 28-significant-digit arithmetic, in posting
+/// order, where it summed it exactly.
+pub const CACHE_VERSION: u32 = 192;
 
 /// The `rustledger-loader` cache version this one was last reconciled with.
 ///

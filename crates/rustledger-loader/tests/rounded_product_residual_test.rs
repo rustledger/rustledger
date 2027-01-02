@@ -253,23 +253,21 @@ fn test_check_underflowed_residual_in_another_currency_than_the_leg_is_refused()
 /// beancount rounds each SUM to 28 significant digits too, in posting order.
 /// `1000 USD` then a `1E-29 USD` weight sums to `1000.000000000000000000000000`
 /// and the `-1000 USD` leaves 0: bean-check 3.2.3 is clean and drops the
-/// leg, so booking solves it. With the `-1000 USD` first the `1E-29`
-/// survives, and it fills `-1E-29 USD`: refused.
-///
-/// Only booking's verdict is asserted for the first: the balance check's
-/// exact tier sums without that rounding and reports `1E-29 USD` there, with
-/// or without the elided leg, where bean-check 3.2.3 is clean. That is the
-/// balance check's, not this refusal's.
+/// leg, so booking solves it and the balance check, which sums the same way,
+/// passes it. With the `-1000 USD` first the `1E-29` survives, and it fills
+/// `-1E-29 USD`: refused.
 #[test]
 fn test_check_underflowed_residual_follows_beancounts_summation_order() {
-    let errors = errors_3623(
-        "  Assets:B   1000 USD
+    assert_eq!(
+        errors_3623(
+            "  Assets:B   1000 USD
   Assets:A   0.000000000000000001 BTC @ 0.00000000001 USD
   Assets:B  -1000 USD
   Expenses:Fee
-",
+"
+        ),
+        Vec::<String>::new()
     );
-    assert!(!errors.iter().any(|e| e.starts_with("BOOK")), "{errors:?}");
     assert_refused_3623(
         "  Assets:B   1000 USD
   Assets:B  -1000 USD
@@ -322,5 +320,57 @@ fn test_check_zero_residual_above_the_floor_is_not_an_underflow() {
     assert_eq!(
         postings.last().map(String::as_str),
         Some("Expenses:Fee -1 EUR")
+    );
+}
+
+/// The balance check sums the residual as beancount does, in posting order in
+/// 28 significant digits. `1000 USD`, a `1E-29 USD` product, `-1000 USD`:
+/// `1000 + 1E-29` is `1000.000000000000000000000000`, so the residual is 0,
+/// and bean-check 3.2.3 is clean. The exact residual, `1E-29`, was reported.
+/// With the product last nothing absorbs it: bean-check 3.2.3 reports
+/// `Transaction does not balance: (0.00000000000000000000000000001 USD)`.
+#[test]
+fn test_check_residual_is_summed_in_beancounts_order_and_precision() {
+    assert_eq!(
+        errors_3623(
+            "  Assets:B   1000 USD
+  Assets:A   0.000000000000000001 BTC @ 0.00000000001 USD
+  Assets:B  -1000 USD
+"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        errors_3623(
+            "  Assets:B   1000 USD
+  Assets:B  -1000 USD
+  Assets:A   0.000000000000000001 BTC @ 0.00000000001 USD
+"
+        ),
+        vec!["E3001: Transaction does not balance: residual 1E-29 USD".to_string()]
+    );
+}
+
+/// `@ 0.00000000001` with its currency left to infer weighs the same rounded
+/// product as with it written, so an elided leg solved from the zero it
+/// leaves is refused as B-21 refuses it. bean-check 3.2.3 infers `EUR` and
+/// fills `Assets:B -1E-29 EUR`. Beside `1 EUR` the residual is not zero and
+/// the leg is solved (bean-check 3.2.3 fills `-1.000000000000000000000000000
+/// EUR`).
+#[test]
+fn test_check_elided_leg_beside_a_rounded_product_with_an_inferred_price_currency() {
+    assert_refused_3623(
+        "  Assets:A   0.000000000000000001 BTC @ 0.00000000001
+  Assets:B   EUR
+",
+    );
+    assert_eq!(
+        errors_3623(
+            "  Assets:A   0.000000000000000001 BTC @ 0.00000000001
+  Assets:C   1 EUR
+  Expenses:Fee
+"
+        ),
+        Vec::<String>::new()
     );
 }

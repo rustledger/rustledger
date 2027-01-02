@@ -290,7 +290,55 @@ pub(crate) fn format_carries_time(format: &str) -> bool {
     false
 }
 
+/// The one check behind [`CsvConfig::delimiter_byte`] and
+/// [`CsvConfig::delimiter_from_setting`]: exactly one ASCII character.
+fn delimiter_setting_byte(setting: &str) -> Result<u8> {
+    let mut chars = setting.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        anyhow::bail!(
+            "invalid delimiter {setting:?}: the CSV reader splits on one ASCII character, \
+             and {setting:?} is {} characters",
+            setting.chars().count()
+        );
+    };
+    u8::try_from(c).ok().filter(u8::is_ascii).with_context(|| {
+        format!(
+            "invalid delimiter {c:?}: the CSV reader splits on one ASCII character, \
+             and {c:?} is not one (U+{:04X})",
+            u32::from(c)
+        )
+    })
+}
+
 impl CsvConfig {
+    /// The delimiter as the one byte the CSV reader splits on.
+    ///
+    /// The reader takes a byte, so only an ASCII character can be one. A
+    /// wider one was cast `as u8` and silently became another character:
+    /// `§` (U+00A7) split on byte `0xA7`, a UTF-8 continuation byte, and
+    /// `€` on `0xAC` (#3626). The check is [`CsvConfig::delimiter_from_setting`]'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the delimiter is not an ASCII character.
+    pub fn delimiter_byte(&self) -> Result<u8> {
+        delimiter_setting_byte(self.delimiter.encode_utf8(&mut [0; 4]))
+    }
+
+    /// Read a `delimiter` setting written as a string (`importers.toml`).
+    ///
+    /// It must be exactly one ASCII character, as [`CsvConfig::delimiter_byte`]
+    /// requires. A longer one (`";;"`) used to be cut to its first character
+    /// without a word, and an empty one fell back to `,`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error naming the setting if it is empty, longer than one
+    /// character, or not ASCII.
+    pub fn delimiter_from_setting(setting: &str) -> Result<char> {
+        delimiter_setting_byte(setting).map(char::from)
+    }
+
     /// Check `time_zone` and `time_key`, and compile the zone.
     ///
     /// An explicit `time_key` that is not a metadata key fails here. So does
@@ -1112,6 +1160,8 @@ impl CsvConfigBuilder {
         let _ = self.config.compile_amount_format()?;
         // Likewise the time zone and the metadata keys (#3472).
         let _ = self.config.compile_time()?;
+        // And the delimiter, which the reader takes as one byte (#3626).
+        let _ = self.config.delimiter_byte()?;
         Ok(ImporterConfig {
             account: self
                 .account
@@ -1314,6 +1364,57 @@ mod tests {
         let config = CsvConfigBuilder::new().delimiter(';').build().unwrap();
         let ImporterType::Csv(csv_config) = &config.importer_type;
         assert_eq!(csv_config.delimiter, ';');
+    }
+
+    /// #3626: the reader splits on one byte, so a non-ASCII delimiter is
+    /// refused, naming it, where it was cast `as u8` and became another
+    /// character (`§` split on byte 0xA7).
+    #[test]
+    fn test_csv_config_builder_refuses_a_non_ascii_delimiter() {
+        for (c, code) in [('§', "U+00A7"), ('€', "U+20AC")] {
+            let err = CsvConfigBuilder::new().delimiter(c).build().unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "invalid delimiter {c:?}: the CSV reader splits on one ASCII character, \
+                     and {c:?} is not one ({code})"
+                )
+            );
+        }
+        // Every ASCII delimiter is kept.
+        for c in [',', ';', '\t', '|', ' '] {
+            let config = CsvConfigBuilder::new().delimiter(c).build().unwrap();
+            let ImporterType::Csv(csv_config) = &config.importer_type;
+            assert_eq!(csv_config.delimiter_byte().unwrap(), c as u8);
+        }
+    }
+
+    #[test]
+    fn test_delimiter_from_setting_refuses_anything_but_one_ascii_character() {
+        for (setting, n) in [(";;", 2), ("", 0), ("\\t", 2), ("ab c", 4)] {
+            let err = CsvConfig::delimiter_from_setting(setting).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "invalid delimiter {setting:?}: the CSV reader splits on one ASCII character, \
+                     and {setting:?} is {n} characters"
+                )
+            );
+        }
+        // One non-ASCII character gets the same message as `delimiter_byte`.
+        assert_eq!(
+            CsvConfig::delimiter_from_setting("§")
+                .unwrap_err()
+                .to_string(),
+            "invalid delimiter '§': the CSV reader splits on one ASCII character, \
+             and '§' is not one (U+00A7)"
+        );
+        for c in [',', ';', '\t', '|', ' '] {
+            assert_eq!(
+                CsvConfig::delimiter_from_setting(&c.to_string()).unwrap(),
+                c
+            );
+        }
     }
 
     #[test]

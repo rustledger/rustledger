@@ -28,6 +28,32 @@ const fn expand_short_year(year: i16, this_year: i16) -> i16 {
     }
 }
 
+/// `datetime.strptime(s, '%Y-%m-%d').date()`, bean-query's `date(str)`:
+/// `None` where that raises `ValueError`.
+///
+/// `CPython`'s `_strptime` reads `%Y` as four digits, `%m` as
+/// `1[0-2]|0[1-9]|[1-9]` and `%d` as `3[01]|[12]\d|0[1-9]|[1-9]| [1-9]`, and
+/// refuses text left over; so `2024-1-5` and `2024-01- 5` are dates, and
+/// `24-01-05`, ` 2024-01-05` and `2024-01-05T00:00` are not. The date then
+/// has to exist ([`python_ymd`](crate::executor::python_ymd)): not year 0,
+/// not February 30.
+fn strptime_ymd(s: &str) -> Option<NaiveDate> {
+    let mut parts = s.splitn(3, '-');
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    let number = |text: &str, widths: std::ops::RangeInclusive<usize>| {
+        (widths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i64>().ok())
+            .flatten()
+    };
+    let year = number(year, 4..=4)?;
+    let month = number(month, 1..=2).filter(|m| (1..=12).contains(m))?;
+    let day = match day.strip_prefix(' ') {
+        Some(digit) => number(digit, 1..=1).filter(|d| *d >= 1)?,
+        None => number(day, 1..=2).filter(|d| (1..=31).contains(d))?,
+    };
+    crate::executor::python_ymd(year, month, day).ok()
+}
+
 /// The one-arg `PARSE_DATE`, read in `this_year`; `None` when no shape fits.
 fn parse_flexible_date(string: &str, this_year: i16) -> Option<NaiveDate> {
     if let Ok(date) = string.parse::<NaiveDate>() {
@@ -156,56 +182,43 @@ impl Executor<'_> {
     }
 
     /// Value-core for `DATE` function (construct a date).
+    ///
+    /// bean-query's `date(str)` and `date(int, int, int)` (`query_env.py`)
+    /// catch the `ValueError` of a date that does not exist and return
+    /// `NULL`, so here `date(0, 1, 1)`, `date(2024, 2, 30)`,
+    /// `date('0000-01-01')` and `date('abc')` are `NULL` too. They used to
+    /// be the year-0 date, or an error.
     pub(crate) fn date_construct_on_values(args: &[Value]) -> Result<Value, QueryError> {
         match args.len() {
-            1 => {
-                // DATE(string) - parse ISO date
-                let val = args[0].clone();
-                match val {
-                    Value::String(s) => s
-                        .parse::<NaiveDate>()
-                        .map(Value::Date)
-                        .map_err(|_| QueryError::Type(format!("DATE: cannot parse '{s}' as date"))),
-                    Value::Date(d) => Ok(Value::Date(d)),
-                    _ => Err(QueryError::Type(
-                        "DATE: argument must be a string or date".to_string(),
-                    )),
-                }
-            }
+            1 => match &args[0] {
+                Value::String(s) => Ok(strptime_ymd(s).map_or(Value::Null, Value::Date)),
+                Value::Date(d) => Ok(Value::Date(*d)),
+                Value::Null => Ok(Value::Null),
+                _ => Err(QueryError::Type(
+                    "DATE: argument must be a string or date".to_string(),
+                )),
+            },
             3 => {
                 // DATE(year, month, day), integers only, as bean-query's
                 // `date(int, int, int)`: a decimal was truncated, so
                 // `date(2024, 1.9, 2.9)` was 2024-01-02 (#3606).
-                let year = match args[0].clone() {
-                    Value::Integer(i) => i32::try_from(i)
-                        .map_err(|_| QueryError::Type("DATE: year out of range".to_string()))?,
-                    _ => {
-                        return Err(QueryError::Type(
-                            "DATE: year must be an integer".to_string(),
-                        ));
+                let mut parts = [0_i64; 3];
+                for (part, (arg, name)) in parts
+                    .iter_mut()
+                    .zip(args.iter().zip(["year", "month", "day"]))
+                {
+                    let Value::Integer(i) = arg else {
+                        return Err(QueryError::Type(format!("DATE: {name} must be an integer")));
+                    };
+                    // Past a C int, `datetime.date` raises `OverflowError`,
+                    // which `date()` does not catch.
+                    if i32::try_from(*i).is_err() {
+                        return Err(QueryError::Evaluation(format!("DATE: {name} out of range")));
                     }
-                };
-                let month = match args[1].clone() {
-                    Value::Integer(i) => u32::try_from(i).map_err(|_| {
-                        QueryError::Type("DATE: month must be a non-negative integer".to_string())
-                    })?,
-                    _ => {
-                        return Err(QueryError::Type(
-                            "DATE: month must be an integer".to_string(),
-                        ));
-                    }
-                };
-                let day = match args[2].clone() {
-                    Value::Integer(i) => u32::try_from(i).map_err(|_| {
-                        QueryError::Type("DATE: day must be a non-negative integer".to_string())
-                    })?,
-                    _ => return Err(QueryError::Type("DATE: day must be an integer".to_string())),
-                };
-                rustledger_core::naive_date(year, month, day)
-                    .map(Value::Date)
-                    .ok_or_else(|| {
-                        QueryError::Type(format!("DATE: invalid date {year}-{month}-{day}"))
-                    })
+                    *part = *i;
+                }
+                let [year, month, day] = parts;
+                Ok(crate::executor::python_ymd(year, month, day).map_or(Value::Null, Value::Date))
             }
             _ => Err(QueryError::InvalidArguments(
                 "DATE".to_string(),
@@ -383,14 +396,20 @@ impl Executor<'_> {
                     ));
                 }
             };
-            return jiff::fmt::strtime::parse(&format, &string)
+            // jiff reads years down to -9999; `strptime` raises `year must
+            // be in 1..9999` before year 1, as the date literal does.
+            let date = jiff::fmt::strtime::parse(&format, &string)
                 .and_then(|tm| tm.to_date())
-                .map(Value::Date)
-                .map_err(|e| {
-                    QueryError::Type(format!(
-                        "PARSE_DATE: cannot parse '{string}' with format '{format}': {e}"
-                    ))
+                .map_err(|e| e.to_string())
+                .and_then(|date| {
+                    crate::executor::types::python_date(date)
+                        .ok_or_else(|| format!("year must be in 1..9999, not {}", date.year()))
                 });
+            return date.map(Value::Date).map_err(|e| {
+                QueryError::Type(format!(
+                    "PARSE_DATE: cannot parse '{string}' with format '{format}': {e}"
+                ))
+            });
         }
 
         // One-arg form: beanquery uses dateutil's flexible parser. We cover the
@@ -398,7 +417,9 @@ impl Executor<'_> {
         // month-first default for ambiguous `MM-DD-YYYY`); full natural-language
         // parsing is not replicated.
         let this_year = jiff::ZonedDateTime::now().date().year();
+        // dateutil raises `year must be in 1..9999` before year 1.
         parse_flexible_date(&string, this_year)
+            .and_then(crate::executor::types::python_date)
             .map(Value::Date)
             .ok_or_else(|| {
                 QueryError::Type(format!(
@@ -480,7 +501,11 @@ impl Executor<'_> {
             }
             let diff = i64::from(source.since(origin).unwrap_or_default().get_days());
             let bin = diff.div_euclid(count) * count;
-            return add_days(origin, bin).map(Value::Date);
+            // Its own error, not `DATE_ADD`'s, for a bin outside years
+            // 1 through 9999.
+            return add_days(origin, bin)
+                .map(Value::Date)
+                .map_err(|_| out_of_range());
         }
         if stride.days() == 0 {
             let months = stride.total_months().ok_or_else(out_of_range)?;
@@ -693,7 +718,9 @@ fn month_stride_bin(stride: i64, source: NaiveDate, origin: NaiveDate) -> Option
     };
     let year = i32::try_from(month.div_euclid(12)).ok()?;
     let month = u32::try_from(month.rem_euclid(12) + 1).ok()?;
+    // Before year 1 as past 9999 (`python_date`, #3626).
     rustledger_core::naive_date(year, month, u32::try_from(day).ok()?)
+        .and_then(crate::executor::types::python_date)
 }
 
 /// bean-query's `interval(str)` pattern, with the units its code takes.
@@ -762,11 +789,15 @@ fn add_days(date: NaiveDate, days: i64) -> Result<NaiveDate, QueryError> {
     let span = jiff::Span::new()
         .try_days(days)
         .map_err(|_| QueryError::Evaluation(format!("DATE_ADD: day offset {days} out of range")))?;
-    date.checked_add(span).map_err(|_| {
-        QueryError::Evaluation(format!(
-            "DATE_ADD: resulting date out of range (adding {days} days)"
-        ))
-    })
+    // Before year 1 as past 9999 (`python_date`, #3626).
+    date.checked_add(span)
+        .ok()
+        .and_then(crate::executor::types::python_date)
+        .ok_or_else(|| {
+            QueryError::Evaluation(format!(
+                "DATE_ADD: resulting date out of range (adding {days} days)"
+            ))
+        })
 }
 
 #[cfg(test)]

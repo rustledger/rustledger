@@ -87,7 +87,7 @@ pub fn run_with_outcome(
     super::refuse_link_elsewhere(given, &file, "merge")?;
     let (source, original) = super::read_source(&file)?;
 
-    let file_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let file_dir = file.parent().map_or_default(Path::to_path_buf);
     let mut flat = Flattener {
         visited: HashSet::from([file.clone()]),
         order: Vec::new(),

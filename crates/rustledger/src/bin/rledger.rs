@@ -396,8 +396,7 @@ fn main() -> ExitCode {
     let config_result = Config::load();
     let config = config_result
         .as_ref()
-        .map(|loaded| loaded.config.clone())
-        .unwrap_or_default();
+        .map_or_default(|loaded| loaded.config.clone());
 
     // Expand aliases in command line arguments
     let args: Vec<String> = std::env::args().collect();

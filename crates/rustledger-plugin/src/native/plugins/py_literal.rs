@@ -550,8 +550,7 @@ impl Parser {
         let digits: String = self
             .chars
             .get(self.pos..self.pos + len)
-            .map(|s| s.iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|s| s.iter().collect());
         if digits.len() != len || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err("truncated `\\x`/`\\u` escape".to_string());
         }

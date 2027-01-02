@@ -3106,7 +3106,7 @@ impl Inventory {
 
         // Compute both running totals BEFORE mutating anything, so an overflow
         // leaves the inventory untouched rather than half-updated.
-        let cached = stats.as_ref().map(|s| s.total).unwrap_or_default();
+        let cached = stats.as_ref().map_or_default(|s| s.total);
         // Python `decimal` scale semantics, not raw `checked_add` — see
         // `crate::decimal::add_python_scale`. `rust_decimal` returns the other
         // operand untouched when one side is zero, so a running total that
@@ -4051,16 +4051,13 @@ impl Inventory {
         // slot order already there survives — the same two-level order
         // `plan_ordered` produced when it sorted per call.
         if let Some(order) = ordered_was_built {
-            let keys: Vec<(crate::Currency, VecDeque<usize>)> = self
-                .ordered_index
-                .as_ref()
-                .map(|i| {
+            let keys: Vec<(crate::Currency, VecDeque<usize>)> =
+                self.ordered_index.as_ref().map_or_default(|i| {
                     i.by_currency
                         .iter()
                         .map(|(c, slots)| (c.clone(), slots.clone()))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (currency, mut slots) in keys {
                 slots
                     .make_contiguous()

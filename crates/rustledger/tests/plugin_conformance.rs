@@ -705,7 +705,7 @@ fn reported_list(out: &Out, prefix: &str) -> String {
 ///
 /// Rows are compared with whitespace collapsed and sorted (the two tools
 /// align columns differently, and beancount emits `check_drained`'s balances
-/// in set order); booleans print `True` in bean-query and `TRUE` here.
+/// in set order). A metadata column prints a boolean as `True` in both (#3622).
 #[test]
 fn native_plugins_without_a_python_twin_match_beancount() {
     // Validators: (plugin and config, ledger body after a header line and a
@@ -1049,7 +1049,7 @@ fn native_plugins_without_a_python_twin_match_beancount() {
             &[
                 "Assets:A",
                 "Assets:B",
-                "Assets:C FALSE",
+                "Assets:C False",
                 "Assets:Cash",
                 "Assets:Cash",
                 "Assets:Cash",
@@ -1077,12 +1077,12 @@ fn native_plugins_without_a_python_twin_match_beancount() {
              Assets:Euro  10 EUR @ 1.1 USD\n",
             "SELECT account, position, entry_meta('currency_accounts_processed')",
             &[
-                "Assets:Cash -24.0 USD TRUE",
-                "Assets:Euro 10 EUR TRUE",
-                "Assets:Pound 10 GBP TRUE",
-                "Equity:Trading:EUR -10 EUR TRUE",
-                "Equity:Trading:GBP -10 GBP TRUE",
-                "Equity:Trading:USD 24.0 USD TRUE",
+                "Assets:Cash -24.0 USD True",
+                "Assets:Euro 10 EUR True",
+                "Assets:Pound 10 GBP True",
+                "Equity:Trading:EUR -10 EUR True",
+                "Equity:Trading:GBP -10 GBP True",
+                "Equity:Trading:USD 24.0 USD True",
             ],
         ),
         (

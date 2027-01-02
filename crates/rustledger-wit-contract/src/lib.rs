@@ -580,12 +580,7 @@ fn diff_type(resolve: &Resolve, item: &str, old: TypeId, new: TypeId, out: &mut 
             let f = |v: &wit_parser::Variant| {
                 v.cases
                     .iter()
-                    .map(|c| {
-                        (
-                            c.name.clone(),
-                            c.ty.map(|t| ty(resolve, &t)).unwrap_or_default(),
-                        )
-                    })
+                    .map(|c| (c.name.clone(), c.ty.map_or_default(|t| ty(resolve, &t))))
                     .collect()
             };
             members(f(a), f(b), "case", &mut push);

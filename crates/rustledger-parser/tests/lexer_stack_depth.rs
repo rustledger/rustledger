@@ -32,8 +32,7 @@ fn run(src: String) -> (String, usize, (usize, usize)) {
             let tokens = tokenize_lossless(&src);
             let first = tokens
                 .first()
-                .map(|(t, _)| format!("{t:?}").chars().take(20).collect())
-                .unwrap_or_default();
+                .map_or_default(|(t, _)| format!("{t:?}").chars().take(20).collect());
             let r = parse(&src);
             (first, tokens.len(), (r.errors.len(), r.directives.len()))
         })

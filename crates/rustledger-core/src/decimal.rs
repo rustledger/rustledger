@@ -718,6 +718,21 @@ impl PyDecimal {
         Self(PyNum::from_decimal(d))
     }
 
+    /// The number beancount reads for a ledger number written as `d`.
+    ///
+    /// beancount's parser reads the digits exactly (`Decimal(text)`) and
+    /// applies a leading `-` as Python's unary minus, which rounds to the
+    /// context like any operation. So a positive number is exact and a
+    /// negative one keeps 28 significant digits: `-11.000000000000000000000000021`
+    /// reads as `-11.00000000000000000000000002` (bean-check 3.2.3), where a
+    /// `Decimal` holds all 29. Only a number of more than 28 significant
+    /// digits differs from [`PyDecimal::from_decimal`].
+    #[must_use]
+    pub fn from_ledger_number(d: Decimal) -> Self {
+        let n = PyNum::from_decimal(d);
+        Self(if n.neg { py_fix(n) } else { n })
+    }
+
     /// `self × rhs`, rounded to 28 significant digits.
     #[must_use]
     pub fn mul(&self, rhs: &Self) -> Self {
@@ -1238,11 +1253,15 @@ pub fn fills_decimal(number: Decimal) -> bool {
 #[must_use]
 pub fn python_str(number: Decimal) -> String {
     let scale = i64::from(number.scale());
-    let coefficient = number.mantissa().unsigned_abs().to_string();
-    let adjusted = coefficient.len() as i64 - scale - 1;
+    let mantissa = number.mantissa().unsigned_abs();
+    // The coefficient's digit count, without formatting it: nearly every
+    // number takes the plain branch, which never reads the digits (#3631).
+    let digits = mantissa.checked_ilog10().map_or(1, |d| i64::from(d) + 1);
+    let adjusted = digits - scale - 1;
     if adjusted >= -6 {
         return number.to_string();
     }
+    let coefficient = mantissa.to_string();
     let sign = if number.is_sign_negative() { "-" } else { "" };
     let (head, tail) = coefficient.split_at(1);
     let point = if tail.is_empty() { "" } else { "." };
@@ -1267,6 +1286,46 @@ mod tests {
         ] {
             let value = Decimal::from_str_exact(input).expect("literal");
             assert_eq!(python_str(value), want, "input {input}");
+        }
+    }
+
+    /// `python_str` counts the coefficient's digits arithmetically (#3631).
+    /// Pinned against the count it replaced, the length of the formatted
+    /// coefficient, on every digit-count boundary (0, 9/10, 99/100, ...,
+    /// the 96-bit maximum) at every scale and both signs: the two give the
+    /// same string.
+    #[test]
+    fn python_str_digit_count_matches_formatted_coefficient() {
+        fn reference(number: Decimal) -> String {
+            let scale = i64::from(number.scale());
+            let coefficient = number.mantissa().unsigned_abs().to_string();
+            let adjusted = coefficient.len() as i64 - scale - 1;
+            if adjusted >= -6 {
+                return number.to_string();
+            }
+            let sign = if number.is_sign_negative() { "-" } else { "" };
+            let (head, tail) = coefficient.split_at(1);
+            let point = if tail.is_empty() { "" } else { "." };
+            format!("{sign}{head}{point}{tail}E{adjusted}")
+        }
+        let max = Decimal::MAX.mantissa();
+        let mut mantissas = vec![0i128, 1, max];
+        let mut p = 10i128;
+        while p <= max {
+            mantissas.extend([p - 1, p, p + 1]);
+            p = p.saturating_mul(10);
+        }
+        for m in mantissas.into_iter().filter(|m| *m <= max) {
+            for scale in 0..=Decimal::MAX_SCALE {
+                for m in [m, -m] {
+                    let number = Decimal::from_i128_with_scale(m, scale);
+                    assert_eq!(
+                        python_str(number),
+                        reference(number),
+                        "{m} at scale {scale}"
+                    );
+                }
+            }
         }
     }
 
@@ -1373,6 +1432,18 @@ mod tests {
             .add(&tiny.mul(&tiny).mul(&py("10000000000000000000")));
         assert_eq!(sum.to_bigdecimal(), big("1.5"));
         assert!(PyDecimal::default().is_zero());
+        // A negated literal is rounded, a positive one is not (bean-check
+        // 3.2.3 reads `-11.000000000000000000000000021` as
+        // `-11.00000000000000000000000002`).
+        let lit = |text: &str| Decimal::from_str_exact(text).unwrap();
+        assert_eq!(
+            PyDecimal::from_ledger_number(lit("-11.000000000000000000000000021")).to_bigdecimal(),
+            big("-11.00000000000000000000000002")
+        );
+        assert_eq!(
+            PyDecimal::from_ledger_number(lit("11.000000000000000000000000021")).to_bigdecimal(),
+            big("11.000000000000000000000000021")
+        );
     }
 
     /// `py_mul` against Python's own products (`Decimal(a) * Decimal(b)` in the

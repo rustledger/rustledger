@@ -93,12 +93,9 @@ impl NativePlugin for UnrealizedPlugin {
                             .and_then(|c| c.number.as_ref())
                             .map_or(Decimal::ZERO, |cn| match cn.total() {
                                 Some(s) => Decimal::from_str(s).unwrap_or_default(),
-                                None => cn
-                                    .per_unit()
-                                    .map(|s| {
-                                        Decimal::from_str(s).unwrap_or_default() * units_num.abs()
-                                    })
-                                    .unwrap_or_default(),
+                                None => cn.per_unit().map_or_default(|s| {
+                                    Decimal::from_str(s).unwrap_or_default() * units_num.abs()
+                                }),
                             });
 
                         let account_positions =

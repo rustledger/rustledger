@@ -691,9 +691,9 @@ fn render<W: Write>(
                         )?;
                     }
                 }
-                let net = short.get(c).map(|t| t.gain).unwrap_or_default()
-                    + long.get(c).map(|t| t.gain).unwrap_or_default()
-                    + unknown.get(c).map(|t| t.gain).unwrap_or_default();
+                let net = short.get(c).map_or_default(|t| t.gain)
+                    + long.get(c).map_or_default(|t| t.gain)
+                    + unknown.get(c).map_or_default(|t| t.gain);
                 writeln!(
                     writer,
                     "{:<12}net realized gain {:>15} {c}{}",

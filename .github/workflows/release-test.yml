@@ -540,7 +540,7 @@ jobs:
         # Pinned, and checked against the SHA-256 in install-action's
         # manifest; was `curl | bash` of the installer on cargo-binstall's
         # `main` branch.
-        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: cargo-binstall@1.29.0
       - name: Wait for binstall availability

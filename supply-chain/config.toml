@@ -159,7 +159,7 @@ version = "1.25.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.cc]]
-version = "1.16.0"
+version = "1.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cfg-if]]
@@ -283,7 +283,7 @@ version = "3.4.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.find-msvc-tools]]
-version = "0.1.18"
+version = "0.1.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.flate2]]
@@ -415,19 +415,19 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff]]
-version = "1.1.1"
+version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-core]]
-version = "1.1.1"
+version = "1.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-static]]
-version = "1.1.1"
+version = "1.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-tzdb]]
-version = "1.0.0"
+version = "1.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-tzdb-platform]]
@@ -447,7 +447,7 @@ version = "0.2.192"
 criteria = "safe-to-deploy"
 
 [[exemptions.libmimalloc-sys]]
-version = "0.1.49"
+version = "3.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.libredox]]
@@ -499,7 +499,7 @@ version = "7.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.mimalloc]]
-version = "0.1.52"
+version = "3.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.miniz_oxide]]

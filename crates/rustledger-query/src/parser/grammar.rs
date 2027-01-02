@@ -1170,21 +1170,37 @@ impl<'a> Input<'a> {
         ])
     }
 
-    /// `YYYY-MM-DD` (any number of digits in each part, checked after).
+    /// `YYYY-MM-DD`: four digits, two and two, whatever follows, as
+    /// beanquery's `date` token (`[0-9]{4}-[0-9]{2}-[0-9]{2}`).
+    ///
+    /// Text of that shape is a date and nothing else: one that is not a
+    /// date (`2024-02-30`, `0000-01-01`) is an error, as bean-query's
+    /// `datetime.date` raises on it, not the subtraction `2024 - 2 - 30` it
+    /// used to fall back to. Text of another shape (`2024-2-3`, `20240-01-01`)
+    /// is no date, so it is read as numbers and `-`, as there.
     fn date_literal(&mut self) -> PResult<NaiveDate> {
         let start = self.pos;
-        let year = self.digits()?;
+        let year = self.digits_n(4)?;
         self.char('-')?;
-        let month = self.digits()?;
+        let month = self.digits_n(2)?;
         self.char('-')?;
-        let day = self.digits()?;
-        let date = (|| {
-            let year: i32 = year.parse().map_err(|_| "invalid year")?;
-            let month: u32 = month.parse().map_err(|_| "invalid month")?;
-            let day: u32 = day.parse().map_err(|_| "invalid day")?;
-            rustledger_core::naive_date(year, month, day).ok_or("invalid date")
-        })();
-        date.map_err(|message| self.refuse(start, message))
+        let day = self.digits_n(2)?;
+        // Every part is ASCII digits of a fixed width, so each parses.
+        let part = |digits: &str| digits.parse::<i64>().unwrap_or_default();
+        match crate::executor::python_ymd(part(year), part(month), part(day)) {
+            Ok(date) => Ok(date),
+            Err(message) => {
+                // Emitted, not refused: a refusal would let the number
+                // alternative read the same text as a subtraction.
+                let end = self.pos;
+                self.emit(
+                    start,
+                    end,
+                    format!("invalid date {year}-{month}-{day}: {message}"),
+                );
+                Ok(NaiveDate::MIN)
+            }
+        }
     }
 
     /// A number: `Literal::Integer` with no fractional part (and in `i64`

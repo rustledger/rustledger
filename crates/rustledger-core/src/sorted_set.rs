@@ -78,7 +78,7 @@ impl<T> SortedSet<T> {
     /// Unwrap into the backing `Vec`, sorted and unique.
     #[must_use]
     pub fn into_vec(self) -> Vec<T> {
-        self.0.map(|v| *v).unwrap_or_default()
+        self.0.map_or_default(|v| *v)
     }
 }
 

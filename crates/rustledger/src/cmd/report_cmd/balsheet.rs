@@ -121,11 +121,7 @@ pub(super) fn report_balsheet<W: Write>(
                 continue;
             }
             for position in inventory.positions() {
-                let cost = position
-                    .cost
-                    .as_ref()
-                    .map(|c| format!("{c}"))
-                    .unwrap_or_default();
+                let cost = position.cost.as_ref().map_or_default(|c| format!("{c}"));
                 rows.push((
                     section.to_string(),
                     account.to_string(),

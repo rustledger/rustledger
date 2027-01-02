@@ -2887,3 +2887,141 @@ fn test_check_shows_document_folder_hint() {
         .to_string();
     assert!(hint.contains(want), "{value}");
 }
+
+/// #3626: with `time_zone` set, the note about a time left out does not
+/// tell the user to set `time_zone`; the time (02:30 on the day Berlin
+/// moves to summer time) is in a DST gap. A non-ASCII `--delimiter` is
+/// refused by name instead of being truncated to a byte.
+#[test]
+fn test_extract_time_zone_note_and_non_ascii_delimiter() {
+    let rledger = common::rledger_binary();
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let run = |args: &[&str]| {
+        let output = Command::new(&rledger)
+            .args(args)
+            .current_dir(dir)
+            .env("RLEDGER_CONFIG_DIR", dir)
+            .output()
+            .expect("run rledger");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    std::fs::write(
+        dir.join("bank.csv"),
+        "Date,Description,Amount\n2024-03-31 02:30,Coffee,-3.50\n",
+    )
+    .expect("write");
+    let toml = |zone: &str| {
+        format!(
+            "[[importers]]\nname = \"bank\"\naccount = \"Assets:Bank\"\nfilename_pattern = \"*.csv\"\n\
+             date_column = \"Date\"\namount_column = \"Amount\"\nnarration_column = \"Description\"\n\
+             date_format = \"%Y-%m-%d %H:%M\"\ncurrency = \"USD\"\n{zone}"
+        )
+    };
+
+    std::fs::write(
+        dir.join("zoned.toml"),
+        toml("time_zone = \"Europe/Berlin\"\n"),
+    )
+    .expect("write");
+    let (ok, stderr) = run(&["extract", "--config", "zoned.toml", "bank.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains(
+            "note: kept only the date of 1 row (1) whose time could not be written (TIME_OMITTED); \
+             each diagnostic says why. A local time that is not one instant in `Europe/Berlin` \
+             (a DST gap or fold) needs an offset in the file"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Set `time_zone`"), "{stderr}");
+
+    // Without one, the advice to set it stays.
+    std::fs::write(dir.join("plain.toml"), toml("")).expect("write");
+    let (ok, stderr) = run(&["extract", "--config", "plain.toml", "bank.csv"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("Set `time_zone` on the importer"),
+        "{stderr}"
+    );
+
+    let (ok, stderr) = run(&[
+        "extract",
+        "--delimiter",
+        "§",
+        "--date-column",
+        "0",
+        "--amount-column",
+        "2",
+        "-a",
+        "Assets:Bank",
+        "--currency",
+        "USD",
+        "bank.csv",
+    ]);
+    assert!(!ok, "{stderr}");
+    assert!(
+        stderr.contains("invalid delimiter '§': the CSV reader splits on one ASCII character"),
+        "{stderr}"
+    );
+}
+
+/// A `delimiter = ";;"` in `importers.toml` is refused by name instead of
+/// being cut to `;`. `--delimiter ";;"` is refused by the argument parser,
+/// which reads the flag as one character.
+#[test]
+fn test_extract_multi_character_delimiter_is_refused() {
+    let rledger = common::rledger_binary();
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let run = |args: &[&str]| {
+        let output = Command::new(&rledger)
+            .args(args)
+            .current_dir(dir)
+            .env("RLEDGER_CONFIG_DIR", dir)
+            .output()
+            .expect("run rledger");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    std::fs::write(
+        dir.join("bank.csv"),
+        "Date;;Description;;Amount\n2024-01-15;;Coffee;;-3.50\n",
+    )
+    .expect("write");
+    std::fs::write(
+        dir.join("importers.toml"),
+        "[[importers]]\nname = \"bank\"\naccount = \"Assets:Bank\"\nfilename_pattern = \"*.csv\"\n\
+         delimiter = \";;\"\ndate_column = \"Date\"\namount_column = \"Amount\"\n\
+         narration_column = \"Description\"\ncurrency = \"USD\"\n",
+    )
+    .expect("write");
+    let (ok, stderr) = run(&["extract", "--config", "importers.toml", "bank.csv"]);
+    assert!(!ok, "{stderr}");
+    assert!(
+        stderr.contains(
+            "invalid delimiter \";;\": the CSV reader splits on one ASCII character, \
+             and \";;\" is 2 characters"
+        ),
+        "{stderr}"
+    );
+
+    let (ok, stderr) = run(&[
+        "extract",
+        "--delimiter",
+        ";;",
+        "-a",
+        "Assets:Bank",
+        "--currency",
+        "USD",
+        "bank.csv",
+    ]);
+    assert!(!ok, "{stderr}");
+    assert!(stderr.contains("--delimiter"), "{stderr}");
+    assert!(stderr.contains("too many characters"), "{stderr}");
+}

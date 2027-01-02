@@ -20,7 +20,8 @@
 //! these wasm proposals (full list — the rustdoc on `sandbox_config`
 //! explains the rationale for each):
 //!
-//! - `wasm_threads`, `wasm_shared_everything_threads`
+//! - `wasm_threads` (`shared-everything-threads` is rejected by wasmtime
+//!   itself since 52, which removed its `Config` switch)
 //! - `wasm_multi_memory`, `wasm_memory64`
 //! - `wasm_component_model` (and all sub-flags)
 //! - `wasm_gc`, `wasm_function_references`
@@ -420,8 +421,12 @@ pub fn sandbox_config() -> Config {
 ///
 /// Each disable matches a rationale documented on [`sandbox_config`]:
 ///
-/// - `wasm_threads`, `wasm_shared_everything_threads` — concurrency
-///   proposals that bypass per-call `Store` isolation.
+/// - `wasm_threads` — a concurrency proposal that bypasses per-call
+///   `Store` isolation. Its sibling `shared-everything-threads` needs no
+///   switch: wasmtime 52 removed `Config::wasm_shared_everything_threads`
+///   and dropped the proposal from the features it knows, so it rejects
+///   such a module under any config
+///   (`sandbox_config_rejects_shared_everything_module` pins that).
 /// - `wasm_multi_memory`, `wasm_memory64` — invalidate the single-
 ///   memory accounting in [`ResourceLimiter::memory_growing`] and the
 ///   u32-based ABI offset math.
@@ -435,6 +440,9 @@ pub fn sandbox_config() -> Config {
 /// Proposals NOT touched (default-on and we rely on or tolerate them):
 /// `wasm_simd`, `wasm_bulk_memory`, `wasm_reference_types`,
 /// `wasm_multi_value`, `wasm_extended_const`, `wasm_relaxed_simd`.
+/// The component-model sub-features (`wasm_component_model_map`, default-on
+/// since wasmtime 52, and the rest) need no switch here: they only apply
+/// with `wasm_component_model`, which is off.
 ///
 /// # Maintenance: re-audit on every wasmtime bump
 ///
@@ -448,7 +456,6 @@ pub fn sandbox_config() -> Config {
 pub fn apply_proposal_disables(c: &mut Config) {
     // Concurrency / shared-state proposals.
     c.wasm_threads(false);
-    c.wasm_shared_everything_threads(false);
 
     // Multi-memory / 64-bit memory.
     c.wasm_multi_memory(false);
@@ -556,6 +563,27 @@ mod tests {
         assert!(
             result.is_err(),
             "shared-memory module should be rejected when wasm_threads=false"
+        );
+    }
+
+    #[test]
+    fn sandbox_config_rejects_shared_everything_module() {
+        // A `shared` global belongs to the shared-everything-threads
+        // proposal. wasmtime 52 removed its `Config` switch and rejects
+        // it outright; if a later wasmtime supports it (and turns it on
+        // by default), this fails and `apply_proposal_disables` needs a
+        // disable again.
+        let wat = r"
+            (module
+                (global (shared mut i32) (i32.const 0))
+            )
+        ";
+        let bytes = wat::parse_str(wat).expect("WAT parses");
+        let engine = Engine::new(&sandbox_config()).unwrap();
+        let result = wasmtime::Module::new(&engine, &bytes);
+        assert!(
+            result.is_err(),
+            "shared-everything-threads module should be rejected"
         );
     }
 

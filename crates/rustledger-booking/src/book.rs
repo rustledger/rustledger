@@ -1549,8 +1549,9 @@ impl BookingEngine {
                                 let costs = working_inventories
                                     .get(&posting.account)
                                     .or_else(|| self.held(&posting.account))
-                                    .map(|inv| inv.stated_total_lot_costs(units, &spec, total))
-                                    .unwrap_or_default();
+                                    .map_or_default(|inv| {
+                                        inv.stated_total_lot_costs(units, &spec, total)
+                                    });
                                 (spec, costs)
                             });
                         let booking_result = match (
@@ -8014,15 +8015,15 @@ mod tests {
     }
 
     fn stock_lots(engine: &BookingEngine) -> Vec<Decimal> {
-        let mut lots: Vec<Decimal> = engine
-            .inventory(&"Assets:Stock".into())
-            .map(|inv| {
-                inv.positions()
-                    .filter(|p| !p.is_empty())
-                    .map(|p| p.units.number)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut lots: Vec<Decimal> =
+            engine
+                .inventory(&"Assets:Stock".into())
+                .map_or_default(|inv| {
+                    inv.positions()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| p.units.number)
+                        .collect()
+                });
         lots.sort();
         lots
     }

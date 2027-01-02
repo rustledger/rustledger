@@ -191,13 +191,65 @@ impl Interval {
     /// `None` where the result, or the date the months reach, is no date
     /// (past year 9999, or a count too large for a span at all:
     /// `jiff::ToSpan` would panic on that, so the span is built fallibly).
+    ///
+    /// Before year 1 is no date either, as in Python (#3626):
+    /// `relativedelta` raises `year must be in 1..9999` on the months it
+    /// reaches, and the days on the result (`python_date`).
     #[must_use]
     pub fn add_to_date(&self, date: NaiveDate) -> Option<NaiveDate> {
         let months = jiff::Span::new().try_months(self.total_months()?).ok()?;
-        let date = date.checked_add(months).ok()?;
+        let date = python_date(date.checked_add(months).ok()?)?;
         let days = jiff::Span::new().try_days(self.days).ok()?;
-        date.checked_add(days).ok()
+        python_date(date.checked_add(days).ok()?)
     }
+}
+
+/// `date` when Python's `datetime.date` can hold it, years 1 through 9999;
+/// `None` before year 1.
+///
+/// jiff's civil dates reach back to the year -9999, so date arithmetic
+/// that left Python's range at the top failed (jiff stops at 9999 too)
+/// while at the bottom it went on to `0000-12-31` and negative years,
+/// where bean-query raises `date value out of range` or `year must be in
+/// 1..9999` (#3626). Every BQL computation that makes a date from another
+/// (`date ± n`, `date ± interval`, `date_add`, `date_bin`) passes its
+/// result through this, so the two ends are refused alike.
+#[must_use]
+pub fn python_date(date: NaiveDate) -> Option<NaiveDate> {
+    (date.year() >= 1).then_some(date)
+}
+
+/// The date `year-month-day` as Python's `datetime.date(year, month, day)`
+/// makes it, or the `ValueError` message it raises: `year must be in
+/// 1..9999, not 0`, `month must be in 1..12, not 13`, `day 30 must be in
+/// range 1..29 for month 2 in year 2024`.
+///
+/// Every BQL date built from its parts goes through this (the date literal,
+/// `date(y, m, d)`, `date(str)`), so the year range is [`python_date`]'s
+/// and the rest is the calendar's.
+///
+/// # Errors
+///
+/// Python's message for the first part out of range, year, month, then day.
+pub fn python_ymd(year: i64, month: i64, day: i64) -> Result<NaiveDate, String> {
+    let first_of_year = i16::try_from(year)
+        .ok()
+        .and_then(|y| NaiveDate::new(y, 1, 1).ok())
+        .and_then(python_date)
+        .ok_or_else(|| format!("year must be in 1..9999, not {year}"))?;
+    let first_of_month = i8::try_from(month)
+        .ok()
+        .filter(|m| (1..=12).contains(m))
+        .and_then(|m| NaiveDate::new(first_of_year.year(), m, 1).ok())
+        .ok_or_else(|| format!("month must be in 1..12, not {month}"))?;
+    let days = first_of_month.days_in_month();
+    i8::try_from(day)
+        .ok()
+        .filter(|d| (1..=days).contains(d))
+        .and_then(|d| NaiveDate::new(first_of_month.year(), first_of_month.month(), d).ok())
+        .ok_or_else(|| {
+            format!("day {day} must be in range 1..{days} for month {month} in year {year}")
+        })
 }
 
 /// An interval's cell text, the one every text surface prints (the CLI's
@@ -327,7 +379,9 @@ pub enum Value {
     /// renderer (`MetadataRenderer` in `beanquery/sources/beancount.py`)
     /// leaves out `filename`, `lineno` and every `__*` key. Only the printed
     /// cell hides them: `meta['lineno']`, `'lineno' IN meta`, `str(meta)`
-    /// and DISTINCT read the whole dict (#3517). `#entries.meta` and the
+    /// and DISTINCT read the whole dict (#3517). The `entry` column's
+    /// `entry.meta` is the same `Metadata` type there, and so one of these
+    /// too (#3626). `#entries.meta` and the
     /// `#postings` `meta` are typed `dict` there and print every key, so
     /// they stay [`Value::Object`] / [`Value::Metadata`].
     ///
@@ -907,6 +961,10 @@ pub struct QueryResult {
     /// one: only a query asked to keep them does (#2442). Kept in lockstep
     /// by the same helpers as `row_group_keys`.
     pub(crate) row_origins: Vec<Option<RowOrigin>>,
+    /// Each column's static type, as bean-query's compiler gives it
+    /// (`object` for a metadata value, `inventory`, `int`, ...), or empty
+    /// when the columns are not typed: see [`Self::column_type`].
+    pub(crate) column_types: Vec<Option<&'static str>>,
 }
 
 impl QueryResult {
@@ -917,7 +975,26 @@ impl QueryResult {
             rows: Vec::new(),
             row_group_keys: Vec::new(),
             row_origins: Vec::new(),
+            column_types: Vec::new(),
         }
+    }
+
+    /// The static type of column `index`, as bean-query's compiler gives
+    /// it before any row is read: `object` for a metadata value
+    /// (`meta('x')`, `entry_meta('x')`), `inventory` for
+    /// `convert(sum(position), 'USD')`, `int`, `decimal`, `amount`, ...
+    ///
+    /// Known for the targets of a `SELECT` whose columns are its targets
+    /// one for one (no `*`, no `PIVOT BY`), as far as the typing knows them;
+    /// `None` otherwise, and for any column once `columns` no longer has the
+    /// width the types were given for. bean-query picks each column's text
+    /// and CSV renderer by this type, not by its first value's (#3622).
+    #[must_use]
+    pub fn column_type(&self, index: usize) -> Option<&'static str> {
+        if self.column_types.len() != self.columns.len() {
+            return None;
+        }
+        self.column_types.get(index).copied().flatten()
     }
 
     /// Add a row with no GROUP BY context, read from the posting `origin`

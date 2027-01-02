@@ -860,6 +860,20 @@ impl WeightNum for ExactProductDecimal {
     }
 }
 
+/// beancount's own arithmetic (#3623): every product and sum rounded to 28
+/// significant digits, with no exponent floor. Never out of range.
+impl WeightNum for rustledger_core::PyDecimal {
+    fn from_decimal(d: Decimal) -> Self {
+        Self::from_decimal(d)
+    }
+    fn checked_mul(self, rhs: Self) -> Option<Self> {
+        Some(self.mul(&rhs))
+    }
+    fn checked_add(self, rhs: Self) -> Option<Self> {
+        Some(self.add(&rhs))
+    }
+}
+
 impl WeightNum for BigDecimal {
     fn from_decimal(d: Decimal) -> Self {
         to_big(d)
@@ -923,30 +937,106 @@ fn cost_weight<D: WeightNum>(
     Ok(Some((cost_curr, weight)))
 }
 
-/// [`cost_weight`] at `Decimal`, as interpolation sums it, with how far the
-/// exact weight is from it when `Decimal` had to round the product (#3460):
-/// `exact - rounded`, `None` when the product is exact. The rounded weight is
-/// still the one summed (beancount's 28-digit context rounds it too); the
-/// difference tells interpolation that a residual of exactly zero is not one
-/// (`InterpolationError::ResidualUnderflow`), and that the balance check's
-/// fast tier ([`residual_is_zero`]) will not find it zero either.
+/// [`cost_weight`] at `Decimal`, as interpolation sums it, and whether
+/// `Decimal` had to round the product (#3460). The rounded weight is still
+/// the one summed; the flag tells interpolation that a residual of exactly
+/// zero may not be beancount's (see [`python_residual`]), and that the
+/// balance check's fast tier ([`residual_is_zero`]) will not find it zero
+/// either.
 ///
 /// The exact attempt comes first, so an ordinary posting computes its weight
-/// once; only a rounded product computes it three times.
+/// once; only a rounded product computes it twice.
 fn cost_weight_noting_rounding(
     posting: &rustledger_core::Posting,
     units: &Amount,
     infer_currency: impl Fn() -> Option<Currency>,
-) -> Result<(Option<(Currency, Decimal)>, Option<BigDecimal>), Overflow> {
+) -> Result<(Option<(Currency, Decimal)>, bool), Overflow> {
     if let Ok(exact) = cost_weight::<ExactProductDecimal>(posting, units, &infer_currency) {
-        return Ok((exact.map(|(currency, weight)| (currency, weight.0)), None));
+        return Ok((exact.map(|(currency, weight)| (currency, weight.0)), false));
     }
     let rounded = cost_weight::<Decimal>(posting, units, &infer_currency)?;
-    let shortfall = rounded.as_ref().and_then(|(_, weight)| {
-        let (_, exact) = cost_weight::<BigDecimal>(posting, units, &infer_currency).ok()??;
-        Some(exact - to_big(*weight))
-    });
-    Ok((rounded, shortfall))
+    let was_rounded = rounded.is_some();
+    Ok((rounded, was_rounded))
+}
+
+/// The residual beancount computes in `currency` from the complete postings
+/// of `transaction` (#3623): `interpolate.compute_residual`, which adds each
+/// posting's weight (`convert.get_weight`) into an `Inventory` in posting
+/// order, in Python's 28-significant-digit context.
+///
+/// Interpolation reads this only when its own `Decimal` residual is exactly
+/// zero and a product in `currency` was rounded, to tell a zero beancount
+/// also computes from one it does not:
+///
+/// * `1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD`
+///   against `-1.000000000000000000000000002 USD`: Python rounds the product
+///   to 28 significant digits too, and the residual is 0 there as well.
+/// * `0.000000000000000001 BTC @ 0.00000000001 USD`: `1E-29` in Python, `0`
+///   in a `Decimal` (compatibility.md B-21).
+///
+/// The ORDER is beancount's: each sum is rounded, so `1000 USD`, a `1E-29
+/// USD` weight and `-1000 USD` leave 0 (the `1E-29` is lost in the first
+/// sum), while `1000 USD`, `-1000 USD`, `1E-29 USD` leave `1E-29` (both
+/// checked against bean-check 3.2.3). An `Inventory` drops a position that
+/// reaches zero and starts the next from the weight as it is, which is why a
+/// zero running sum is replaced rather than added to.
+///
+/// The weight rule is interpolation's (its posting scan in
+/// `interpolate::interpolate_in_place_undoable_with`), not the balance
+/// check's [`residual_weight`]: a posting whose weight is still unknown (an
+/// empty `{}` cost, a price sigil with no number, units not yet solved)
+/// contributes nothing, as beancount leaves the posting being solved out of
+/// the sum. The cost and price arithmetic is the shared [`cost_weight`] /
+/// [`price_weight_generic`] ladder, at [`rustledger_core::PyDecimal`], so it
+/// keeps rledger's deliberate weight rules (an `@@` or `{{}}` total weighed
+/// as written, #2031).
+pub(crate) fn python_residual(
+    transaction: &Transaction,
+    currency: &Currency,
+    inferred_cost_currency: &Option<Currency>,
+) -> BigDecimal {
+    use rustledger_core::PyDecimal;
+    let mut residual = PyDecimal::default();
+    for posting in &transaction.postings {
+        let Some(IncompleteAmount::Complete(units)) = &posting.units else {
+            continue;
+        };
+        let weight = match cost_weight::<PyDecimal>(posting, units, || {
+            inferred_cost_currency.clone()
+        }) {
+            Ok(Some((weight_currency, weight))) => Some((weight_currency, weight)),
+            // `PyDecimal` has no range to leave.
+            Err(Overflow) => None,
+            // An empty `{}`: unknown until solved.
+            Ok(None) if posting.cost.is_some() => None,
+            Ok(None) => match &posting.price {
+                Some(price) => price
+                    .amount
+                    .as_ref()
+                    .and_then(IncompleteAmount::as_amount)
+                    .and_then(|amount| {
+                        price_weight_generic::<PyDecimal>(units.number, amount.number, price.kind)
+                            .map(|weight| (amount.currency.clone(), weight))
+                    }),
+                None => Some((
+                    units.currency.clone(),
+                    PyDecimal::from_decimal(units.number),
+                )),
+            },
+        };
+        let Some((weight_currency, weight)) = weight else {
+            continue;
+        };
+        if &weight_currency != currency {
+            continue;
+        }
+        residual = if residual.is_zero() {
+            weight
+        } else {
+            residual.add(&weight)
+        };
+    }
+    residual.to_bigdecimal()
 }
 
 /// The `CostNumber`-variant weight arithmetic, generic over the numeric

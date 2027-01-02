@@ -1,0 +1,30 @@
+; Issue: https://github.com/rustledger/rustledger/issues/3623
+; Description: `1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD`
+;              weighs `1.000000000000000000000000002000000000000000000000000001`,
+;              which both rust_decimal and Python's 28-digit context round to
+;              `1.000000000000000000000000002`, so the residual is 0 in both.
+;              Booking refused the elided leg as a residual below 1e-28.
+; Expected: bean-check 3.2.3 is clean on all three; the first fills
+;           `Expenses:Fee -1 EUR`, the second and third drop their zero leg.
+; ASSERT: error_count == 0
+
+2020-01-01 open Assets:A
+2020-01-01 open Assets:B
+2020-01-01 open Assets:C
+2020-01-01 open Expenses:Fee
+
+2024-01-02 * "eur leg"
+  Assets:A   1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD
+  Assets:B  -1.000000000000000000000000002 USD
+  Assets:C   1 EUR
+  Expenses:Fee
+
+2024-01-03 * "usd leg"
+  Assets:A   1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD
+  Assets:B  -1.000000000000000000000000002 USD
+  Assets:C   USD
+
+2024-01-04 * "elided usd leg"
+  Assets:A   1.000000000000000000000000001 X @ 1.000000000000000000000000001 USD
+  Assets:B  -1.000000000000000000000000002 USD
+  Expenses:Fee

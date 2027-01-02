@@ -1,1 +1,0 @@
-- **WASM editor hover counts read "1 posting" and "1 amount"**: they used to read "1 postings" and "1 amounts". The hover now uses the same count wording as the LSP's hover and code lenses (#3626).

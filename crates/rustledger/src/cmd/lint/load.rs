@@ -74,8 +74,7 @@ pub fn describe_error(err: &LedgerError) -> String {
     let at = err
         .location
         .as_ref()
-        .map(|l| format!("{}:{}: ", l.file.display(), l.line))
-        .unwrap_or_default();
+        .map_or_default(|l| format!("{}:{}: ", l.file.display(), l.line));
     format!("{at}{}: {}", err.code, err.message)
 }
 

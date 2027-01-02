@@ -64,8 +64,7 @@ fn time(directives: &[Directive], query: &str, expected: &str) -> Duration {
         let error = Executor::new(directives)
             .execute(&parsed)
             .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default();
+            .map_or_default(|e| e.to_string());
         assert!(error.contains(expected), "{query}: {error}");
     }
     start.elapsed()

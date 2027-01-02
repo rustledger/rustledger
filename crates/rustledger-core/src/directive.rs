@@ -122,7 +122,7 @@ impl MetaMap {
     /// The map, by value. Empty when nothing is attached.
     #[must_use]
     pub fn into_inner(self) -> Metadata {
-        self.0.map(|m| *m).unwrap_or_default()
+        self.0.map_or_default(|m| *m)
     }
 
     /// Whether nothing is attached (no box, or an empty one).
@@ -295,7 +295,7 @@ impl CommentList {
     /// The comments, by value.
     #[must_use]
     pub fn into_inner(self) -> Vec<String> {
-        self.0.map(|c| *c).unwrap_or_default()
+        self.0.map_or_default(|c| *c)
     }
 
     /// The comments, borrowed mutably only if any are attached (no
@@ -412,7 +412,7 @@ impl PostingComments {
     /// Both lists, by value: `(leading, trailing)`.
     #[must_use]
     pub fn into_parts(self) -> (Vec<String>, Vec<String>) {
-        self.0.map(|b| (b.leading, b.trailing)).unwrap_or_default()
+        self.0.map_or_default(|b| (b.leading, b.trailing))
     }
 
     /// The comment lines written before the posting, one per line.
@@ -547,8 +547,7 @@ impl TransactionExtras {
     #[must_use]
     pub fn into_parts(self) -> (crate::TagSet, crate::LinkSet, CommentList) {
         self.0
-            .map(|b| (b.tags, b.links, b.trailing_comments))
-            .unwrap_or_default()
+            .map_or_default(|b| (b.tags, b.links, b.trailing_comments))
     }
 
     /// The tags (empty when there are none; no allocation).

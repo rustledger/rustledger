@@ -267,7 +267,7 @@ impl ExternalCommandSource {
         cmd.env("RLEDGER_CURRENCY", &request.currency);
         cmd.env(
             "RLEDGER_DATE",
-            request.date.map(|d| d.to_string()).unwrap_or_default(),
+            request.date.map_or_default(|d| d.to_string()),
         );
 
         // Also append context as positional/flag args (legacy contract,

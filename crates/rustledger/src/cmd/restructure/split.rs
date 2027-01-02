@@ -149,7 +149,7 @@ pub fn run_with_outcome(
         );
     }
 
-    let file_dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let file_dir = file.parent().map_or_default(Path::to_path_buf);
     let dir = match &args.dir {
         Some(d) => super::overlay::normalize(d),
         None => file_dir.join(file.file_stem().unwrap_or_default()),

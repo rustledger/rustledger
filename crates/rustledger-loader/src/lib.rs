@@ -1557,9 +1557,7 @@ pub fn recompute_balance_discrepancies(
         validate: true,
         ..options.clone()
     };
-    process(raw, &options)
-        .map(|ledger| ledger.balance_discrepancies)
-        .unwrap_or_default()
+    process(raw, &options).map_or_default(|ledger| ledger.balance_discrepancies)
 }
 
 #[cfg(test)]

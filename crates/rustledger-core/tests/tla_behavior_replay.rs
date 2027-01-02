@@ -363,7 +363,7 @@ fn replay_every_average_behavior() {
             let pool_value: Decimal = inv
                 .positions()
                 .filter(|p| p.units.currency.as_ref() == CURRENCY)
-                .map(|p| p.units.number * p.cost.as_ref().map(|c| c.number).unwrap_or_default())
+                .map(|p| p.units.number * p.cost.as_ref().map_or_default(|c| c.number))
                 .sum();
             let num = dec(&state["value_num"]);
             let den = dec(&state["value_den"]);

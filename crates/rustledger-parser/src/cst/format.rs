@@ -522,9 +522,7 @@ impl certify::Frontend for Beancount<'_> {
         let node = reading.parsed.syntax_node();
         let style = self.options.grouping;
         let alignment = if style.groups_anything() {
-            SourceFile::cast(node.clone())
-                .map(|sf| compute_alignment(&sf, style))
-                .unwrap_or_default()
+            SourceFile::cast(node.clone()).map_or_default(|sf| compute_alignment(&sf, style))
         } else {
             reading.parsed.alignment()
         };
@@ -2449,11 +2447,8 @@ fn collect_trailing_comment(node: &crate::SyntaxNode) -> Option<String> {
 // ---- Single-line directives ------------------------------------
 
 fn emit_open(d: &ast::OpenDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let account = d
-        .account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let account = d.account().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" open ");
     out.push_str(&account);
@@ -2496,11 +2491,8 @@ fn emit_open(d: &ast::OpenDirective, group: GroupingStyle<'_>, out: &mut Out) {
 }
 
 fn emit_close(d: &ast::CloseDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let account = d
-        .account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let account = d.account().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" close ");
     out.push_str(&account);
@@ -2509,11 +2501,8 @@ fn emit_close(d: &ast::CloseDirective, group: GroupingStyle<'_>, out: &mut Out) 
 }
 
 fn emit_commodity(d: &ast::CommodityDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let currency = d
-        .currency()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let currency = d.currency().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" commodity ");
     out.push_str(&currency);
@@ -2522,12 +2511,9 @@ fn emit_commodity(d: &ast::CommodityDirective, group: GroupingStyle<'_>, out: &m
 }
 
 fn emit_note(d: &ast::NoteDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let account = d
-        .account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
-    let text = d.text().map(|s| s.text().to_string()).unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let account = d.account().map_or_default(|t| t.text().to_string());
+    let text = d.text().map_or_default(|s| s.text().to_string());
     out.push_str(&date);
     out.push_str(" note ");
     out.push_str(&account);
@@ -2541,12 +2527,9 @@ fn emit_note(d: &ast::NoteDirective, group: GroupingStyle<'_>, out: &mut Out) {
 }
 
 fn emit_event(d: &ast::EventDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let event_type = d
-        .event_type()
-        .map(|s| s.text().to_string())
-        .unwrap_or_default();
-    let value = d.value().map(|s| s.text().to_string()).unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let event_type = d.event_type().map_or_default(|s| s.text().to_string());
+    let value = d.value().map_or_default(|s| s.text().to_string());
     out.push_str(&date);
     out.push_str(" event ");
     out.push_str(&event_type);
@@ -2557,9 +2540,9 @@ fn emit_event(d: &ast::EventDirective, group: GroupingStyle<'_>, out: &mut Out) 
 }
 
 fn emit_query(d: &ast::QueryDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let name = d.name().map(|s| s.text().to_string()).unwrap_or_default();
-    let query = d.query().map(|s| s.text().to_string()).unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let name = d.name().map_or_default(|s| s.text().to_string());
+    let query = d.query().map_or_default(|s| s.text().to_string());
     out.push_str(&date);
     out.push_str(" query ");
     out.push_str(&name);
@@ -2570,15 +2553,9 @@ fn emit_query(d: &ast::QueryDirective, group: GroupingStyle<'_>, out: &mut Out) 
 }
 
 fn emit_pad(d: &ast::PadDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let target = d
-        .target_account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
-    let source = d
-        .source_account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let target = d.target_account().map_or_default(|t| t.text().to_string());
+    let source = d.source_account().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" pad ");
     out.push_str(&target);
@@ -2632,12 +2609,9 @@ fn emit_header_tags_and_links(node: &crate::SyntaxNode, out: &mut Out) {
 }
 
 fn emit_document(d: &ast::DocumentDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let account = d
-        .account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
-    let path = d.path().map(|s| s.text().to_string()).unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let account = d.account().map_or_default(|t| t.text().to_string());
+    let path = d.path().map_or_default(|s| s.text().to_string());
     out.push_str(&date);
     out.push_str(" document ");
     out.push_str(&account);
@@ -2649,15 +2623,9 @@ fn emit_document(d: &ast::DocumentDirective, group: GroupingStyle<'_>, out: &mut
 }
 
 fn emit_price(d: &ast::PriceDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let base = d
-        .base_currency()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
-    let quote = d
-        .quote_currency()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let base = d.base_currency().map_or_default(|t| t.text().to_string());
+    let quote = d.quote_currency().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" price ");
     out.push_str(&base);
@@ -2670,15 +2638,9 @@ fn emit_price(d: &ast::PriceDirective, group: GroupingStyle<'_>, out: &mut Out) 
 }
 
 fn emit_balance(d: &ast::BalanceDirective, group: GroupingStyle<'_>, out: &mut Out) {
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let account = d
-        .account()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
-    let currency = d
-        .currency()
-        .map(|t| t.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let account = d.account().map_or_default(|t| t.text().to_string());
+    let currency = d.currency().map_or_default(|t| t.text().to_string());
     out.push_str(&date);
     out.push_str(" balance ");
     out.push_str(&account);
@@ -2702,11 +2664,8 @@ fn emit_custom(d: &ast::CustomDirective, group: GroupingStyle<'_>, out: &mut Out
     // `custom` / `pushmeta` values are not denominated in anything, so
     // they take the ledger-wide default.
     let run_group = group.groups(None);
-    let date = d.date().map(|t| t.text().to_string()).unwrap_or_default();
-    let custom_type = d
-        .custom_type()
-        .map(|s| s.text().to_string())
-        .unwrap_or_default();
+    let date = d.date().map_or_default(|t| t.text().to_string());
+    let custom_type = d.custom_type().map_or_default(|s| s.text().to_string());
     out.push_str(&date);
     out.push_str(" custom ");
     out.push_str(&custom_type);
@@ -2795,8 +2754,8 @@ fn emit_custom(d: &ast::CustomDirective, group: GroupingStyle<'_>, out: &mut Out
 // ---- Top-level non-dated directives -----------------------------
 
 fn emit_option(d: &ast::OptionDirective, out: &mut Out) {
-    let key = d.key().map(|s| s.text().to_string()).unwrap_or_default();
-    let value = d.value().map(|s| s.text().to_string()).unwrap_or_default();
+    let key = d.key().map_or_default(|s| s.text().to_string());
+    let value = d.value().map_or_default(|s| s.text().to_string());
     out.push_str("option ");
     out.push_str(&key);
     out.push(' ');
@@ -2805,14 +2764,14 @@ fn emit_option(d: &ast::OptionDirective, out: &mut Out) {
 }
 
 fn emit_include(d: &ast::IncludeDirective, out: &mut Out) {
-    let path = d.path().map(|s| s.text().to_string()).unwrap_or_default();
+    let path = d.path().map_or_default(|s| s.text().to_string());
     out.push_str("include ");
     out.push_str(&path);
     out.push('\n');
 }
 
 fn emit_plugin(d: &ast::PluginDirective, out: &mut Out) {
-    let module = d.module().map(|s| s.text().to_string()).unwrap_or_default();
+    let module = d.module().map_or_default(|s| s.text().to_string());
     out.push_str("plugin ");
     out.push_str(&module);
     if let Some(config) = d.config() {
@@ -2825,14 +2784,14 @@ fn emit_plugin(d: &ast::PluginDirective, out: &mut Out) {
 // ---- State directives (no metadata) -----------------------------
 
 fn emit_pushtag(d: &ast::PushtagDirective, out: &mut Out) {
-    let tag = d.tag().map(|t| t.text().to_string()).unwrap_or_default();
+    let tag = d.tag().map_or_default(|t| t.text().to_string());
     out.push_str("pushtag ");
     out.push_str(&tag);
     out.push('\n');
 }
 
 fn emit_poptag(d: &ast::PoptagDirective, out: &mut Out) {
-    let tag = d.tag().map(|t| t.text().to_string()).unwrap_or_default();
+    let tag = d.tag().map_or_default(|t| t.text().to_string());
     out.push_str("poptag ");
     out.push_str(&tag);
     out.push('\n');
@@ -2842,7 +2801,7 @@ fn emit_pushmeta(d: &ast::PushmetaDirective, group: GroupingStyle<'_>, out: &mut
     // `custom` / `pushmeta` values are not denominated in anything, so
     // they take the ledger-wide default.
     let run_group = group.groups(None);
-    let key = d.key().map(|t| t.text().to_string()).unwrap_or_default();
+    let key = d.key().map_or_default(|t| t.text().to_string());
     out.push_str("pushmeta ");
     out.push_str(&key);
     // Walk the value tokens after META_KEY, single-space separated.
@@ -2871,7 +2830,7 @@ fn emit_pushmeta(d: &ast::PushmetaDirective, group: GroupingStyle<'_>, out: &mut
 }
 
 fn emit_popmeta(d: &ast::PopmetaDirective, out: &mut Out) {
-    let key = d.key().map(|t| t.text().to_string()).unwrap_or_default();
+    let key = d.key().map_or_default(|t| t.text().to_string());
     out.push_str("popmeta ");
     out.push_str(&key);
     out.push('\n');

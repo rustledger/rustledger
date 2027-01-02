@@ -45,8 +45,7 @@ pub(super) fn report_balances<W: Write>(
         position
             .cost
             .as_ref()
-            .map(|c| format_cost(c, ctx))
-            .unwrap_or_default()
+            .map_or_default(|c| format_cost(c, ctx))
     };
     // The number of the row being written, and the line it is written into.
     let mut amount = String::new();
@@ -133,12 +132,11 @@ pub(super) fn report_balances<W: Write>(
 /// `166.66666666666666666666666667 USD` where BQL renders the same pool as
 /// `167 USD` (#2543). The pool keeps its exact total; only the display rounds.
 fn format_cost(cost: &rustledger_core::Cost, ctx: &DisplayContext) -> String {
-    let date = cost.date.map(|d| format!(", {d}")).unwrap_or_default();
+    let date = cost.date.map_or_default(|d| format!(", {d}"));
     let label = cost
         .label
         .as_ref()
-        .map(|l| format!(", \"{}\"", rustledger_core::format::escape_string(l)))
-        .unwrap_or_default();
+        .map_or_default(|l| format!(", \"{}\"", rustledger_core::format::escape_string(l)));
     format!(
         "{{ {} {}{date}{label}}}",
         ctx.format_amount_number(cost.number, &cost.currency),

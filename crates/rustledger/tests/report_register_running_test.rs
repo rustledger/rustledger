@@ -1072,16 +1072,16 @@ fn register_final_running_total_is_report_balances() {
             let mut register_args = vec!["report", path, "-f", "json", "register", "-a", account];
             register_args.extend_from_slice(window);
             let register = json(&bin, &register_args);
-            let mut got: Vec<String> = account_rows(&register, account)
-                .last()
-                .map(|(_, _, _, total)| {
-                    total
-                        .split(", ")
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut got: Vec<String> =
+                account_rows(&register, account)
+                    .last()
+                    .map_or_default(|(_, _, _, total)| {
+                        total
+                            .split(", ")
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    });
             got.sort();
             assert_eq!(
                 got, want,

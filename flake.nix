@@ -576,7 +576,7 @@
           # Bump `msrvHash` with `rust-version`, as with `toolchainHash`.
           devShells.msrv =
             let
-              msrvHash = "sha256-A1abGIbOtcBSdrUMhDGrER3pRM1hQP4fp9gh3Y4PKc8=";
+              msrvHash = "sha256-p8h3Sl/YRByZfZTAKXdsvF6xEenXKrXSVvpphmZENH4=";
               msrv = inputs'.fenix.packages.fromToolchainName {
                 name = (lib.importTOML ./Cargo.toml).workspace.package.rust-version;
                 sha256 = msrvHash;

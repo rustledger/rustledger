@@ -31,8 +31,8 @@ fn amount_value(a: &rustledger_core::Amount) -> AmountValue {
 fn incomplete_amount_value(u: &rustledger_core::IncompleteAmount) -> AmountValue {
     u.as_amount().map_or_else(
         || AmountValue {
-            number: u.number().map(|n| n.to_string()).unwrap_or_default(),
-            currency: u.currency().map(ToString::to_string).unwrap_or_default(),
+            number: u.number().map_or_default(|n| n.to_string()),
+            currency: u.currency().map_or_default(ToString::to_string),
         },
         amount_value,
     )

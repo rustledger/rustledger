@@ -410,7 +410,7 @@ fn classify_commodity_meta(meta: &rustledger_core::Metadata) -> Classification {
         };
     }
 
-    let price_specs = price_raw.map(parse_price_metadata).unwrap_or_default();
+    let price_specs = price_raw.map_or_default(parse_price_metadata);
     // A non-empty `price:` that produces zero parsed specs is malformed.
     // We still return `Inherit`/`Discovered` based on other signals; the
     // caller logs a warning.

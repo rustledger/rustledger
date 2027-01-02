@@ -1811,7 +1811,7 @@ pub fn weights_precise_with_allowance(
     for (currency, allowance) in &mut sums.allowances {
         // A solved number weighs in its own currency here as in the
         // residual: the factor is the same.
-        let cap = whole.get(currency).map(BigDecimal::abs).unwrap_or_default();
+        let cap = whole.get(currency).map_or_default(BigDecimal::abs);
         if cap < *allowance {
             *allowance = cap;
         }
@@ -1899,8 +1899,7 @@ pub fn priced_value_precise_with_allowance(transaction: &Transaction) -> Precise
             (Some(CostNumber::PerUnit { value }), Some(currency))
                 if solved_units && !value.is_zero() =>
             {
-                whole.get(currency).map(BigDecimal::abs).unwrap_or_default()
-                    * to_big(price.number.abs())
+                whole.get(currency).map_or_default(BigDecimal::abs) * to_big(price.number.abs())
                     / to_big(value.abs())
             }
             _ => BigDecimal::default(),

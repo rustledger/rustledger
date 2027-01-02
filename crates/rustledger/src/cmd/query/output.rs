@@ -1101,10 +1101,7 @@ mod tests {
         // The position cell holds the residual, rendered at USD precision.
         // bean-query does NOT blank it: the inventory holds the position, so
         // it is shown as `0.00 USD`.
-        let value_cell = data_row
-            .split_once(',')
-            .map(|(_, rest)| rest)
-            .unwrap_or_default();
+        let value_cell = data_row.split_once(',').map_or_default(|(_, rest)| rest);
         assert!(
             value_cell.contains("0.00 USD"),
             "a sub-precision USD position must render at USD precision in the \

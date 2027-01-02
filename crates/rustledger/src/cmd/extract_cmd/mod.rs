@@ -842,8 +842,7 @@ fn resolve_preprocess_argv(
 
     let filename = file
         .file_name()
-        .map(|f| f.to_string_lossy().to_string())
-        .unwrap_or_default();
+        .map_or_default(|f| f.to_string_lossy().to_string());
 
     // ONE resolver, shared with the `--config` branch below, so the entry that
     // preprocesses is by construction the entry that then extracts. Resolving
@@ -2144,8 +2143,7 @@ fn run_with_ledgers<W: Write>(
             // preprocess step may have produced.
             let filename = source_file
                 .file_name()
-                .map(|s| s.to_string_lossy())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy());
             let entry = resolve_config_entry(args, &importers_file, source_file, &filename)
                 .map_err(|e| with_wasm_note(e, wasm_note))?
                 .ok_or_else(|| {

@@ -8,16 +8,21 @@
 //!
 //! # The rules
 //!
-//! A column is rendered by one renderer, chosen by its type (here: the
-//! variant of its first non-NULL value, the type bean-query's compiler
-//! assigns statically). Rendering takes two passes, as bean-query's does:
+//! A column is rendered by one renderer, chosen by its type: the static
+//! type bean-query's compiler assigns it, which the query's typing knows
+//! for most columns ([`QueryResult::column_type`]); where it does not, or
+//! the values are not of that type, the variant of the column's first
+//! non-NULL value. Rendering takes two passes, as bean-query's does:
 //! every value is first fed to its column's renderer (`update`), which
 //! accumulates what the column needs (digit counts, the precision of each
 //! currency, the widest currency); then each renderer fixes its width
 //! (`prepare`), and the rows are written (`format`).
 //!
 //! - **Strings and anything else** (`ObjectRenderer`): as they are,
-//!   left-aligned.
+//!   left-aligned. A column of type `object` (a metadata value: `meta()`,
+//!   `entry_meta()`, `any_meta()`) shows every value so, as Python's `str()`
+//!   does (`True` for a boolean, an amount's number as written), whatever
+//!   its variant (#3622).
 //! - **Integers** (`IntRenderer`): right-aligned.
 //! - **Booleans**: `TRUE` / `FALSE`. **Dates**: `YYYY-MM-DD`.
 //! - **Sets** (tags, links): sorted, joined by two spaces.
@@ -99,7 +104,9 @@ pub(super) fn write_text<W: Write>(
     let ncols = result.columns.len();
     let mut ledger = NumberFormats::new(ctx);
     let mut cells = CellRenderer::new(ctx, numberify);
-    let mut columns: Vec<Column<'_>> = (0..ncols).map(|_| Column::default()).collect();
+    let mut columns: Vec<Column<'_>> = (0..ncols)
+        .map(|i| Column::typed(result.column_type(i)))
+        .collect();
 
     // Pass 1: feed every value to its column.
     for row in &result.rows {
@@ -206,9 +213,12 @@ fn pad_from(out: &mut String, start: usize, width: usize) {
     push_spaces(out, width.saturating_sub(len));
 }
 
-/// One result column: its renderer, picked by the first non-NULL value.
+/// One result column: its renderer, picked by the column's static type
+/// where the typing knows it, else by its first non-NULL value.
 #[derive(Default)]
 struct Column<'k> {
+    /// The column's static type ([`QueryResult::column_type`]).
+    static_type: Option<&'static str>,
     kind: Option<Kind<'k>>,
     /// The widest value whose variant is not the column's (rendered as a
     /// plain string). bean-query's columns are statically typed, so it never
@@ -220,8 +230,10 @@ struct Column<'k> {
 /// The renderer of a column, one per bean-query renderer class.
 enum Kind<'k> {
     /// `ObjectRenderer` / `StringRenderer`, and every value shown through
-    /// [`CellRenderer`].
-    Object { width: usize },
+    /// [`CellRenderer`]. `python_str` for a column of static type `object`
+    /// (a metadata value): each value as Python's `str()` shows it
+    /// ([`CellRenderer::push_object`]), `True` for a boolean.
+    Object { width: usize, python_str: bool },
     /// `IntRenderer`: an object right-aligned.
     Int { width: usize },
     /// `BoolRenderer`.
@@ -241,6 +253,32 @@ enum Kind<'k> {
 }
 
 impl Kind<'_> {
+    /// The renderer bean-query picks for a column of static type `ty`, or
+    /// `None` for a type whose renderer is left to the values (`str`, a
+    /// structure, a type the typing does not know).
+    ///
+    /// Only `object` makes a difference its values could not: a metadata
+    /// column holds values of every variant, and bean-query shows each as
+    /// `str()` shows it, left-aligned, where picking by the first value
+    /// aligned numbers on the point and right-aligned integers (#3622).
+    fn for_type(ty: &str, ctx: &DisplayContext, numberify: bool) -> Option<Self> {
+        Some(match ty {
+            "object" => Self::Object {
+                width: 0,
+                python_str: true,
+            },
+            "int" => Self::Int { width: 0 },
+            "bool" => Self::Bool { width: 0 },
+            "date" => Self::Date { width: 0 },
+            "set" | "list" | "set[str]" => Self::Set { width: 0 },
+            "decimal" => Self::Number(NumberColumn::default()),
+            "amount" if !numberify => Self::Amount(Box::new(AmountColumn::new(ctx))),
+            "position" if !numberify => Self::Position(Box::new(PositionColumn::new(ctx))),
+            "inventory" if !numberify => Self::Inventory(Box::default()),
+            _ => return None,
+        })
+    }
+
     /// The renderer for a column whose first non-NULL value is `value`.
     fn for_value(value: &Value, ctx: &DisplayContext, numberify: bool) -> Self {
         match value {
@@ -252,7 +290,10 @@ impl Kind<'_> {
             Value::Amount(_) if !numberify => Self::Amount(Box::new(AmountColumn::new(ctx))),
             Value::Position(_) if !numberify => Self::Position(Box::new(PositionColumn::new(ctx))),
             Value::Inventory(_) if !numberify => Self::Inventory(Box::default()),
-            _ => Self::Object { width: 0 },
+            _ => Self::Object {
+                width: 0,
+                python_str: false,
+            },
         }
     }
 
@@ -275,6 +316,14 @@ impl Kind<'_> {
 }
 
 impl<'k> Column<'k> {
+    /// A column of static type `static_type`, when known.
+    fn typed(static_type: Option<&'static str>) -> Self {
+        Self {
+            static_type,
+            ..Self::default()
+        }
+    }
+
     /// Feed `value` to the column (pass 1).
     fn update(
         &mut self,
@@ -287,9 +336,16 @@ impl<'k> Column<'k> {
         if matches!(value, Value::Null) {
             return;
         }
-        let kind = self
-            .kind
-            .get_or_insert_with(|| Kind::for_value(value, ctx, numberify));
+        let static_type = self.static_type;
+        let kind = self.kind.get_or_insert_with(|| {
+            // The static type's renderer, unless the values are not of that
+            // type (the typing and the evaluator disagree), which leaves
+            // the column to its first value, as before the types were known.
+            static_type
+                .and_then(|ty| Kind::for_type(ty, ctx, numberify))
+                .filter(|kind| kind.accepts(value))
+                .unwrap_or_else(|| Kind::for_value(value, ctx, numberify))
+        });
         if !kind.accepts(value) {
             let width = plain_width(value, cells);
             self.other_width = self.other_width.max(width);
@@ -320,7 +376,16 @@ impl<'k> Column<'k> {
                 column.update(p.units.number, p, ledger);
             }
             (Kind::Inventory(column), Value::Inventory(inv)) => column.update(inv, ctx, ledger),
-            (Kind::Object { width }, value) => *width = (*width).max(plain_width(value, cells)),
+            (
+                Kind::Object {
+                    width,
+                    python_str: true,
+                },
+                value,
+            ) => *width = (*width).max(object_width(value, cells)),
+            (Kind::Object { width, .. }, value) => {
+                *width = (*width).max(plain_width(value, cells));
+            }
             // `accepts` paired every other combination above.
             _ => {}
         }
@@ -332,7 +397,7 @@ impl<'k> Column<'k> {
         let width = match &mut self.kind {
             None => 0,
             Some(
-                Kind::Object { width }
+                Kind::Object { width, .. }
                 | Kind::Int { width }
                 | Kind::Bool { width }
                 | Kind::Date { width }
@@ -388,6 +453,12 @@ impl<'k> Column<'k> {
                 column.format(p.units.number, p, out);
             }
             (Kind::Inventory(column), Value::Inventory(inv)) => column.format(inv, out),
+            (
+                Kind::Object {
+                    python_str: true, ..
+                },
+                value,
+            ) => push_object(value, cells, out),
             (_, value) => push_plain(value, cells, out),
         }
     }
@@ -414,6 +485,24 @@ fn push_plain<'k>(value: &'k Value, cells: &mut CellRenderer<'_, 'k>, out: &mut 
         out.truncate(start);
         out.push_str(&escaped);
     }
+}
+
+/// Append `value` as Python's `str()` shows it, escaped for the terminal:
+/// a cell of a column of static type `object` ([`CellRenderer::push_object`]).
+fn push_object<'k>(value: &'k Value, cells: &mut CellRenderer<'_, 'k>, out: &mut String) {
+    let start = out.len();
+    cells.push_object(value, out);
+    if let Cow::Owned(escaped) = escape_untrusted_line(&out[start..]) {
+        out.truncate(start);
+        out.push_str(&escaped);
+    }
+}
+
+/// The width of `value` as [`push_object`] writes it.
+fn object_width<'k>(value: &'k Value, cells: &mut CellRenderer<'_, 'k>) -> usize {
+    let mut out = String::new();
+    push_object(value, cells, &mut out);
+    out.chars().count()
 }
 
 /// The width of `value` as [`push_plain`] writes it.

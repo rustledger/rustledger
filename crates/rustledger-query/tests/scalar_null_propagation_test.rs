@@ -94,15 +94,16 @@ fn test_empty_and_convert_null_in_null_out() {
         assert_eq!(first_cell(query), Value::Null, "{query}");
     }
     // A known empty inventory (the fixture's postings net to zero) is still
-    // empty, and still converts to zero (#586): only a missing value is NULL.
+    // empty, and converts to an empty inventory, as in bean-query (#3622;
+    // it was `0 USD` from #586): only a missing value is NULL.
     assert_eq!(
         first_cell("SELECT empty(sum(position))"),
         Value::Boolean(true)
     );
-    assert_eq!(
-        first_cell("SELECT convert(sum(position), 'USD')"),
-        Value::Amount(Amount::new(dec!(0), "USD"))
-    );
+    match first_cell("SELECT convert(sum(position), 'USD')") {
+        Value::Inventory(inv) => assert!(inv.is_empty(), "expected empty, got {inv:?}"),
+        other => panic!("expected an empty inventory, got {other:?}"),
+    }
     // A non-NULL argument is unaffected.
     assert_eq!(
         first_cell("SELECT empty(balance) LIMIT 1"),

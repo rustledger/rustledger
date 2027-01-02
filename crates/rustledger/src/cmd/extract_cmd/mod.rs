@@ -2385,9 +2385,11 @@ fn run_with_ledgers<W: Write>(
     // and whatever a WASM importer reports (already escaped by the
     // importer crate). Their lines are lines of the file the user named,
     // unless a preprocessor's output was read instead.
+    let rustledger_importer::config::ImporterType::Csv(csv_config) = &config.importer_type;
     outcomes::report(
         &result.diagnostics,
         preprocessed.is_none().then_some(source_file),
+        csv_config.time_zone.as_deref(),
         err_out,
     );
 

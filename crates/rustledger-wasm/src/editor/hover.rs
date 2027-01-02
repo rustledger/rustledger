@@ -1,5 +1,6 @@
 //! Hover information support for the editor.
 
+use rustledger_completion::count_noun;
 use rustledger_core::Directive;
 use rustledger_parser::ParseResult;
 
@@ -81,7 +82,10 @@ fn get_account_hover_info(account: &str, parse_result: &ParseResult) -> Option<S
                 }
 
                 let usage_count = count_account_usages(account, parse_result);
-                info.push_str(&format!("**Used in:** {usage_count} postings"));
+                info.push_str(&format!(
+                    "**Used in:** {}",
+                    count_noun(usage_count, "posting")
+                ));
 
                 return Some(info);
             }
@@ -92,7 +96,8 @@ fn get_account_hover_info(account: &str, parse_result: &ParseResult) -> Option<S
     let usage_count = count_account_usages(account, parse_result);
     if usage_count > 0 {
         return Some(format!(
-            "## Account: `{account}`\n\n**Note:** No `open` directive found\n\n**Used in:** {usage_count} postings"
+            "## Account: `{account}`\n\n**Note:** No `open` directive found\n\n**Used in:** {}",
+            count_noun(usage_count, "posting")
         ));
     }
 
@@ -110,7 +115,10 @@ fn get_currency_hover_info(currency: &str, parse_result: &ParseResult) -> Option
             info.push_str(&format!("**Defined:** {date}\n"));
 
             let usage_count = parse_result.currency_usage_count(currency);
-            info.push_str(&format!("\n**Used in:** {usage_count} amounts"));
+            info.push_str(&format!(
+                "\n**Used in:** {}",
+                count_noun(usage_count, "amount")
+            ));
 
             return Some(info);
         }
@@ -119,7 +127,8 @@ fn get_currency_hover_info(currency: &str, parse_result: &ParseResult) -> Option
     let usage_count = parse_result.currency_usage_count(currency);
     if usage_count > 0 {
         return Some(format!(
-            "## Currency: `{currency}`\n\n**Note:** No `commodity` directive found\n\n**Used in:** {usage_count} amounts"
+            "## Currency: `{currency}`\n\n**Note:** No `commodity` directive found\n\n**Used in:** {}",
+            count_noun(usage_count, "amount")
         ));
     }
 
@@ -222,6 +231,27 @@ mod tests {
         let contents = hover.unwrap().contents;
         assert!(contents.contains("Currency"));
         assert!(contents.contains("USD"));
+    }
+
+    /// #3626: a count of one reads "1 posting" / "1 amount", as the LSP's
+    /// hover words it (both call `rustledger_completion::count_noun`).
+    #[test]
+    fn test_get_hover_info_singular_counts() {
+        let source = "2024-01-01 open Assets:Bank\n2024-01-01 commodity XYZ\n\n2024-01-15 * \"Coffee\"\n  Assets:Bank  -5.00 XYZ\n  Expenses:Food\n";
+        let result = parse(source);
+        let account = get_hover_info(source, 0, 20, &result).unwrap().contents;
+        assert!(account.ends_with("**Used in:** 1 posting"), "{account}");
+        let currency = get_hover_info(source, 1, 22, &result).unwrap().contents;
+        assert!(currency.ends_with("**Used in:** 1 amount"), "{currency}");
+
+        // Undeclared account / currency: the "no directive" branch.
+        let source =
+            "2024-01-15 * \"Coffee\"\n  Assets:Cash  -5.00 ABC\n  Expenses:Food  5.00 ABC\n";
+        let result = parse(source);
+        let account = get_hover_info(source, 1, 5, &result).unwrap().contents;
+        assert!(account.ends_with("**Used in:** 1 posting"), "{account}");
+        let currency = get_hover_info(source, 1, 21, &result).unwrap().contents;
+        assert!(currency.ends_with("**Used in:** 2 amounts"), "{currency}");
     }
 
     #[test]

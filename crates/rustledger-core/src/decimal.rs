@@ -688,6 +688,66 @@ fn py_add(a: &PyNum, b: &PyNum) -> PyNum {
     })
 }
 
+/// A number in beancount's `decimal` context: Python's arithmetic, for a
+/// caller that must know what beancount computed rather than what a `Decimal`
+/// holds (#3623).
+///
+/// Every product and sum is rounded half-even to 28 SIGNIFICANT digits, as
+/// Python rounds it ([`py_mul`]'s rule), and the exponent is unbounded, so a
+/// product like `1e-18 × 1e-11` is `1E-29` here where `rust_decimal` rounds
+/// it to zero. [`PyDecimal::from_decimal`] is exact, as a number beancount
+/// reads from the ledger is: only arithmetic rounds.
+#[derive(Debug, Clone)]
+pub struct PyDecimal(PyNum);
+
+impl Default for PyDecimal {
+    /// Zero.
+    fn default() -> Self {
+        Self(PyNum {
+            neg: false,
+            coeff: bigdecimal::num_bigint::BigUint::ZERO,
+            exp: 0,
+        })
+    }
+}
+
+impl PyDecimal {
+    /// `d`, exactly.
+    #[must_use]
+    pub fn from_decimal(d: Decimal) -> Self {
+        Self(PyNum::from_decimal(d))
+    }
+
+    /// `self × rhs`, rounded to 28 significant digits.
+    #[must_use]
+    pub fn mul(&self, rhs: &Self) -> Self {
+        Self(py_mul_num(&self.0, &rhs.0))
+    }
+
+    /// `self + rhs`, rounded to 28 significant digits.
+    #[must_use]
+    pub fn add(&self, rhs: &Self) -> Self {
+        Self(py_add(&self.0, &rhs.0))
+    }
+
+    /// Whether this is zero (of either sign).
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        self.0.is_zero()
+    }
+
+    /// The same value as a `BigDecimal`, exactly.
+    #[must_use]
+    pub fn to_bigdecimal(&self) -> bigdecimal::BigDecimal {
+        use bigdecimal::num_bigint::{BigInt, Sign};
+        let sign = if self.0.neg { Sign::Minus } else { Sign::Plus };
+        bigdecimal::BigDecimal::new(
+            BigInt::from_biguint(sign, self.0.coeff.clone()),
+            -self.0.exp,
+        )
+    }
+}
+
 /// `a / b` as Python computes it — `Decimal.__truediv__`, line for line.
 ///
 /// `None` when `b` is zero (Python raises: `DivisionByZero`, or
@@ -1284,6 +1344,35 @@ mod tests {
             }
         }
         assert_eq!(strip_zeros(0, 5), one_at_a_time(0, 5));
+    }
+
+    /// `PyDecimal` against Python's default context (outputs of `str()` on
+    /// the same expressions in Python 3).
+    #[test]
+    fn test_py_decimal_matches_python() {
+        use std::str::FromStr;
+        let py = |text: &str| PyDecimal::from_decimal(Decimal::from_str_exact(text).unwrap());
+        let big = |text: &str| bigdecimal::BigDecimal::from_str(text).unwrap();
+        // Below a `Decimal`'s floor: `1E-29`.
+        let tiny = py("0.000000000000000001").mul(&py("0.00000000001"));
+        assert_eq!(tiny.to_bigdecimal(), big("1E-29"));
+        // Rounded at the 28th significant digit: `1.000000000000000000000000002`.
+        let a = py("1.000000000000000000000000001");
+        assert_eq!(
+            a.mul(&a).to_bigdecimal(),
+            big("1.000000000000000000000000002")
+        );
+        // Sums round too: `1000 + 1E-29` is `1000.000000000000000000000000`,
+        // and `- 1000` leaves `0E-24`.
+        let sum = py("1000").add(&tiny);
+        assert_eq!(sum.to_bigdecimal(), big("1000"));
+        assert!(sum.add(&py("-1000")).is_zero());
+        // `0.5 * 3 + 1E-39` is `1.500000000000000000000000000`.
+        let sum = py("0.5")
+            .mul(&py("3"))
+            .add(&tiny.mul(&tiny).mul(&py("10000000000000000000")));
+        assert_eq!(sum.to_bigdecimal(), big("1.5"));
+        assert!(PyDecimal::default().is_zero());
     }
 
     /// `py_mul` against Python's own products (`Decimal(a) * Decimal(b)` in the

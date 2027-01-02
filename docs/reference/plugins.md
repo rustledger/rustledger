@@ -918,13 +918,17 @@ Write plugins in Rust, compile to WebAssembly, and use them without modifying ru
 git clone https://github.com/rustledger/rustledger
 cp -r rustledger/examples/wasm-plugin-template my-plugin
 cd my-plugin
+# In Cargo.toml, replace the in-repository path dependency with the release
+# that matches your rledger:
+#   rustledger-plugin-types = { version = "0.26", features = ["guest"] }
 
 # Build
 rustup target add wasm32-unknown-unknown
 cargo build --target wasm32-unknown-unknown --release
 
 # Use in your beancount file
-# plugin "/path/to/target/wasm32-unknown-unknown/release/my_plugin.wasm"
+# plugin "/path/to/target/wasm32-unknown-unknown/release/example_plugin.wasm"
+# (the file is named after the package; rename it in Cargo.toml)
 ```
 
 See the [Custom Plugins Guide](../guides/custom-plugins.md) for a complete walkthrough.

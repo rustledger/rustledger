@@ -483,6 +483,9 @@ impl CacheEntry {
             source_map,
             errors: Vec::new(),
             display_context,
+            // A cache is of files on disk: their documents are looked for
+            // there too, as on a load that missed the cache.
+            filesystem: std::sync::Arc::new(crate::DiskFileSystem),
         }
     }
 }

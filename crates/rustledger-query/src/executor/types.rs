@@ -225,7 +225,7 @@ pub fn python_date(date: NaiveDate) -> Option<NaiveDate> {
 /// range 1..29 for month 2 in year 2024`.
 ///
 /// Every BQL date built from its parts goes through this (the date literal,
-/// `date(y, m, d)`, `parse_date`), so the year range is [`python_date`]'s
+/// `date(y, m, d)`, `date(str)`), so the year range is [`python_date`]'s
 /// and the rest is the calendar's.
 ///
 /// # Errors
@@ -961,6 +961,10 @@ pub struct QueryResult {
     /// one: only a query asked to keep them does (#2442). Kept in lockstep
     /// by the same helpers as `row_group_keys`.
     pub(crate) row_origins: Vec<Option<RowOrigin>>,
+    /// Each column's static type, as bean-query's compiler gives it
+    /// (`object` for a metadata value, `inventory`, `int`, ...), or empty
+    /// when the columns are not typed: see [`Self::column_type`].
+    pub(crate) column_types: Vec<Option<&'static str>>,
 }
 
 impl QueryResult {
@@ -971,7 +975,26 @@ impl QueryResult {
             rows: Vec::new(),
             row_group_keys: Vec::new(),
             row_origins: Vec::new(),
+            column_types: Vec::new(),
         }
+    }
+
+    /// The static type of column `index`, as bean-query's compiler gives
+    /// it before any row is read: `object` for a metadata value
+    /// (`meta('x')`, `entry_meta('x')`), `inventory` for
+    /// `convert(sum(position), 'USD')`, `int`, `decimal`, `amount`, ...
+    ///
+    /// Known for the targets of a `SELECT` whose columns are its targets
+    /// one for one (no `*`, no `PIVOT BY`), as far as the typing knows them;
+    /// `None` otherwise, and for any column once `columns` no longer has the
+    /// width the types were given for. bean-query picks each column's text
+    /// and CSV renderer by this type, not by its first value's (#3622).
+    #[must_use]
+    pub fn column_type(&self, index: usize) -> Option<&'static str> {
+        if self.column_types.len() != self.columns.len() {
+            return None;
+        }
+        self.column_types.get(index).copied().flatten()
     }
 
     /// Add a row with no GROUP BY context, read from the posting `origin`

@@ -1,0 +1,26 @@
+; A ledger that loads this example plugin. Build the plugin first:
+;   cargo build --target wasm32-unknown-unknown --release
+; then: rledger check example.beancount
+;
+; Expected: a "Currency 'EUR' used but not declared" warning for each EUR
+; posting, and an "Account 'Expenses:Food' uses multiple currencies" warning.
+; Checked in CI (the Regression Tests job, scripts/test-regressions.sh):
+; ASSERT: no_errors
+; ASSERT: check_stdout contains "Currency 'EUR' used but not declared (date: 2024-01-16, account: Expenses:Food)"
+; ASSERT: check_stdout contains "Account 'Expenses:Food' uses multiple currencies"
+; ASSERT: check_stdout !contains "Currency 'USD'"
+plugin "target/wasm32-unknown-unknown/release/currency_check_plugin.wasm"
+
+option "operating_currency" "USD"
+
+2024-01-01 commodity USD
+2024-01-01 open Assets:Bank
+2024-01-01 open Expenses:Food
+
+2024-01-15 * "Coffee Shop" "Morning coffee"
+  Expenses:Food  5.00 USD
+  Assets:Bank   -5.00 USD
+
+2024-01-16 * "Cafe" "Coffee abroad"
+  Expenses:Food  4.00 EUR
+  Assets:Bank   -4.00 EUR

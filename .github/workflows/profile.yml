@@ -126,7 +126,7 @@ jobs:
           # fuel workloads.
           targets: wasm32-unknown-unknown, wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: wasm-pack@0.15.2
       - name: Install Valgrind
@@ -227,7 +227,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown, wasm32-wasip2
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+      - uses: taiki-e/install-action@81b89d44df846439960c6ad4e5581e1a72ab5ba7 # v2.91.16
         with:
           tool: wasm-pack@0.15.2
       - name: Install Valgrind

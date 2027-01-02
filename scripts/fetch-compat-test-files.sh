@@ -165,25 +165,25 @@ fetch_repo() {
 fetch_repo "beancount-v3" "beancount/beancount" f6dd8dfede9f2c4fec3ca312d4c499b25aa402a0 "v3"
 
 # 2b. beancount v1 (legacy, may have different test cases)
-fetch_repo "beancount-v1" "beancount/beancount" 1203233e63a2dbdaa9513eef9ee41bd005853f2d "v1"
+fetch_repo "beancount-v1" "beancount/beancount" a44afab2605365136cd0535e62399f216a4e88ba "v1"
 
 # 3. fava - web interface with test data
-fetch_repo "fava" "beancount/fava" 80e87ed98eb4e0491a061c9f35fc936a4fc0c55f
+fetch_repo "fava" "beancount/fava" 2d6154d4dcfb6e27befc808cd40ec21bfd399011
 
 # 4. beangulp - importer framework
 fetch_repo "beangulp" "beancount/beangulp" 81972f0e2ad14f24140598cb292bedbb20fe6a83
 
 # 5. ledger2beancount - conversion tool tests
-fetch_repo "ledger2beancount" "beancount/ledger2beancount" 1114142aa85c00423225112ba6c24c17a7e9ecea
+fetch_repo "ledger2beancount" "beancount/ledger2beancount" c47f50a189f02d85a8bd2987820e6f4883898bd0
 
 # 6. beancount-import - import web UI
-fetch_repo "beancount-import" "jbms/beancount-import" 8123dac8d5cd7299a7a6ac1ff96d1b90d2bb868e
+fetch_repo "beancount-import" "jbms/beancount-import" 09e8371ed506c68dd53b9004bca3234c66725077
 
 # 7. LaunchPlatform parser - standalone parser tests
 fetch_repo "launchplatform" "LaunchPlatform/beancount-parser" e7e9c4b66ce86cfb03421f3290d7b8b14c40f43f
 
 # 8. smart_importer - ML importers
-fetch_repo "smart-importer" "beancount/smart_importer" db71e8cd5538d079324472d276708979adc95506
+fetch_repo "smart-importer" "beancount/smart_importer" 7cdb083d465c0b551b04611f545bb072d615a600
 
 # 9. beancount_reds_importers
 fetch_repo "reds-importers" "redstreet/beancount_reds_importers" 7a3f7c73bac42696b5fb82d53030cf5dad241419
@@ -198,7 +198,7 @@ fetch_repo "parser-lima" "tesujimath/beancount-parser-lima" 66004d0c819f57bab3f2
 fetch_repo "fava-investor" "redstreet/fava_investor" f83db450ae3bd47d228c0fcc8b0db7b954f51d26
 
 # 13. Fava Dashboards
-fetch_repo "fava-dashboards" "andreasgerstmayr/fava-dashboards" 666778144eace5227c48d7c9119e5314b290dc53
+fetch_repo "fava-dashboards" "andreasgerstmayr/fava-dashboards" 30d65eb8178d79b541bd13fab76c0acf2fb82123
 
 # 14. Beancern (tariochbctools): removed, see the note above "Forks with Test Data".
 
@@ -239,9 +239,9 @@ fetch_repo "fava-budget-freedom" "Leon2xiaowu/fava_budget_freedom" cf61a17fa1b3f
 
 # === Importers - Germany ===
 fetch_repo "beancount-commerzbank" "siddhantgoel/beancount-commerzbank" 604772fcb4e7dc26cf0382990622247cba758e7d
-fetch_repo "beancount-dkb" "siddhantgoel/beancount-dkb" 311828e3760e8091d450cc3fc52afa714fa9b376
-fetch_repo "beancount-ing" "siddhantgoel/beancount-ing" c2e77c50c367e8adfa5d46d7a7c1c192109dd2f9
-fetch_repo "beancount-n26" "siddhantgoel/beancount-n26" bd530a1b080a6a992a1b0923bf6f641d83522ce8
+fetch_repo "beancount-dkb" "siddhantgoel/beancount-dkb" 00d761813980bfe96738281ea359329241993e61
+fetch_repo "beancount-ing" "siddhantgoel/beancount-ing" 0fe31a37c9f8042e9b758b4594e910a18458ec2d
+fetch_repo "beancount-n26" "siddhantgoel/beancount-n26" dc0fd358c673df762f3226a66526e0d9036d4702
 fetch_repo "beancount-volksbank" "Fjanks/beancount-importer-volksbank" 6d3d0539a1b17f9959abf49f6475a0416e448a57
 
 # === Importers - France ===
@@ -257,7 +257,7 @@ fetch_repo "prabusw-india" "prabusw/beancount-importers-india" a749036fcaf1d6ceb
 fetch_repo "beancount-abnamro" "deepakg/beancount-abnamro" 46add42a58b2770266997b871683faab0f67b004
 
 # === Importers - Switzerland ===
-fetch_repo "beancounttools" "tarioch/beancounttools" 6e9a1e820dfd3ce1cfcac34fdfb3d4f42a4dce3b
+fetch_repo "beancounttools" "tarioch/beancounttools" 7efa0a0d0b4984e8bd38ac20a4348b8dd04ec57f
 fetch_repo "drnuke-bean" "Dr-Nuke/drnuke-bean" 3145bede15ebeb3bd4157c2b10004d418618a9da
 
 # === Importers - UK ===
@@ -279,7 +279,7 @@ fetch_repo "quicken2beancount" "mortisj/quicken2beancount" f5bf0ea378b840bd21848
 # === Tools ===
 fetch_repo "beancount-black" "LaunchPlatform/beancount-black" ce264ede73f0446920529b14b3f6b9142e15b56a
 fetch_repo "beancount-categorizer" "bratekarate/beancount-categorizer" 9900eaafa47eb0684f9896933bbcff27f8f235be
-fetch_repo "lazy-beancount" "Evernight/lazy-beancount" 888d722f581fd35e21380450f9d9257e42358fbe
+fetch_repo "lazy-beancount" "Evernight/lazy-beancount" 321ec85e497ca75419d817f58f240e68d4e12acc
 fetch_repo "beancount-ynab" "hoostus/beancount-ynab" 04eb29b2198ed16f25716f61391b83749e7a7661
 
 # === Bots/UI ===
@@ -288,14 +288,14 @@ fetch_repo "beancount-telegram-bot" "blinkstu/beancount-telegram-bot" 95ed49e3f6
 fetch_repo "beancount-mobile" "xuhcc/beancount-mobile" 6c73d6034b6358a31474d97a38cd19711f0ebe1e
 
 # === Editor/Language Support ===
-fetch_repo "beancount-language-server" "polarmutex/beancount-language-server" 5eb333a3824dc7694d5c41a85f478edb46adf24c
+fetch_repo "beancount-language-server" "polarmutex/beancount-language-server" 7bc6af0e4768afdf9bfcca70d1500312c0f05861
 fetch_repo "tree-sitter-beancount" "polarmutex/tree-sitter-beancount" 97e38a1f9a20ec3d34ea9381bb45f2ba988c0de0
 fetch_repo "vscode-beancount" "Lencerf/vscode-beancount" 4e1aba74012b6c58cdb7c1bbb56013fa1dc7d88e
 fetch_repo "vim-beancount" "nathangrigg/vim-beancount" 589a4f06f3b2fd7cd2356c2ef1dafadf6b7a97cf
 
 # === Examples/Tutorials ===
 fetch_repo "awesome-beancount-wzyboy" "wzyboy/awesome-beancount" cbff4d64aab29a4f9452a98270e5321b985fd879
-fetch_repo "awesome-beancount-siddhant" "siddhantgoel/awesome-beancount" a21809127427bb1032c9bfd2fafd16bdc1f297ee
+fetch_repo "awesome-beancount-siddhant" "siddhantgoel/awesome-beancount" 8c724795ebbb1e81fcfc2b419042009a9c06f6f1
 fetch_repo "donearm-ledger" "Donearm/ledger" 8d14cc6518b036fdcbab999b329a21d6c200cfb8
 
 # === Misc ===
@@ -314,7 +314,7 @@ fetch_repo "beanprice" "beancount/beanprice" ab9e0cc2f03029d5af59f5bfcea38f03e27
 fetch_repo "finance-dl" "jbms/finance-dl" 3c4d1be08cde9f9ca9729058b1a3782a152676af
 
 # === Chinese Tools ===
-fetch_repo "beancount-gs" "BaoXuebin/beancount-gs" 3950fb74e53518f9df114b45f542e7e595757129
+fetch_repo "beancount-gs" "BaoXuebin/beancount-gs" b62bf9127493e49cfbd1403a726a91d9beb66466
 fetch_repo "beancount-chinese-manual" "maonx/Beancount-Chinese-User-Manual" 5f9537569619b3b42179a4b9c2fb3dd6a39bcb05
 fetch_repo "homemade-importers" "heyeshuang/beancount-homemade-importers" 42edabf6e32db62aa7cb75118d700b4a6021af81
 
@@ -338,7 +338,7 @@ fetch_repo "beancount-cryptoassets" "xuhcc/beancount-cryptoassets" 557f722ef8000
 fetch_repo "beancount-valuation" "Evernight/beancount-valuation" 43cd0eedd448aeaa4494f519c2bc9965f3d63938
 
 # === More Converters ===
-fetch_repo "ofxtools" "csingley/ofxtools" d4e20427b56573e17c2fb26f925d584967f959e0
+fetch_repo "ofxtools" "csingley/ofxtools" 7bede081ed5dd3da0696b168b2b6568ea1777655
 fetch_repo "beancount-bot" "StdioA/beancount-bot" bc4d288dda572b4e5030873ffd6d6b39f680311a
 fetch_repo "zhangzhishan-importer" "zhangzhishan/beancount_importer" c3200701a5d87c05f8740b608c7c5ebd36f24859
 
@@ -349,13 +349,13 @@ fetch_repo "beancount-balexpr" "w1ndy/beancount_balexpr" 814f8763c6206120bbc90b7
 fetch_repo "checkclosed" "daniel-wells/beancount_checkclosed" e9382b7044d62ee05be20c27a5de5a32ee87dff1
 
 # === More LSP/Editor Tools ===
-fetch_repo "fengkx-lsp" "fengkx/beancount-lsp" c98ad986752778813a46da3fada021ce2b91ec9b
+fetch_repo "fengkx-lsp" "fengkx/beancount-lsp" 87a914a3978fe13afda56d7bb42aacf0029f9b31
 fetch_repo "matze-ls" "matze/beancount-language-server" 8740d655cd5c611423da537f6405228f2f5797d9
 fetch_repo "vscode-beancount-langserver" "polarmutex/vscode-beancount-langserver" 4140d1d671960cad6ed9871c70d8bee2e6b05960
 fetch_repo "beanquery-mcp" "vanto/beanquery-mcp" 92f54c5498d0877c0cf28c938a0fd47794dd7510
 
 # === More from GitHub Topics ===
-fetch_repo "beancount-fava-gtk" "johannesjh/fava-gtk" 694aadf6fc70d8f386533020972c941fa0bf494c
+fetch_repo "beancount-fava-gtk" "johannesjh/fava-gtk" b6e4e066d83fa4ee9a1ea9e144f139bacf3a052f
 fetch_repo "autobean-format" "SEIAROTg/autobean-format" 545fbb8ba4b29622f0716919b8798f435bbf414c
 fetch_repo "autobean-refactor" "SEIAROTg/autobean-refactor" 7d8997df1d692d76332578adf593487dbcce040d
 

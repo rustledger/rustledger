@@ -2724,13 +2724,27 @@ impl<'a> Executor<'a> {
                     }
                 };
                 match &args[1] {
+                    // bean-query's `Inventory.get_currency_units`: the sum of
+                    // the currency's units from `Decimal()`, so `0 USD` for an
+                    // inventory with none of it. This was NULL, which
+                    // `number(only(...))` and `currency(only(...))` could not
+                    // tell from a NULL input.
+                    //
+                    // Summed over the positions, not read from
+                    // `Inventory::units`: its per-currency total outlives the
+                    // positions, so an account whose USD nets away answered
+                    // `0.00` where bean-query, holding no position, says `0`.
+                    // A zero position is skipped for the same reason: an
+                    // inventory here can keep one that beancount's drops.
                     Value::Inventory(inv) => {
-                        let total = inv.units(&currency);
-                        if total.is_zero() {
-                            Ok(Value::Null)
-                        } else {
-                            Ok(Value::Amount(Amount::new(total, &currency)))
-                        }
+                        let total = inv
+                            .positions()
+                            .filter(|p| p.units.currency == currency && !p.units.number.is_zero())
+                            .try_fold(Decimal::ZERO, |sum, p| sum.checked_add(p.units.number))
+                            .ok_or_else(|| {
+                                QueryError::Evaluation("ONLY: total out of range".to_string())
+                            })?;
+                        Ok(Value::Amount(Amount::new(total, &currency)))
                     }
                     // `only` reads an inventory, as bean-query's does: a
                     // position or an amount is refused, where it was its own

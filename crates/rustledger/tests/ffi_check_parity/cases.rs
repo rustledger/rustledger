@@ -260,9 +260,10 @@ pub const CHECK_PARITY_CASES: &[CheckParityCase] = &[
             ExpectedDiagnostic {
                 code: "E8001",
                 severity: "error",
-                file: None,
-                line: None,
-                column: None,
+                // At the `plugin` directive (#3624).
+                file: Some("main.beancount"),
+                line: Some(1),
+                column: Some(1),
                 message: "Plugin not found: \"no_such_plugin\"",
             },
             ExpectedDiagnostic {

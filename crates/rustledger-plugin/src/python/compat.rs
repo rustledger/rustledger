@@ -119,6 +119,12 @@ class ValidationError:
         return f"ValidationError({self.message!r})"
 
 
+class _PluginFailure(ValidationError):
+    """An entry point that raised: the plugin failed while running, so the
+    host reports it at the `plugin` directive (#3624), as it does a plugin
+    that timed out, and counts it as a plugin failure."""
+
+
 # =============================================================================
 # Deserialization helpers
 # =============================================================================
@@ -784,6 +790,7 @@ def _error_to_dict(e):
         'message': str(e) if message is None else str(message),
         'source_file': filename if isinstance(filename, str) else None,
         'line_number': lineno if isinstance(lineno, int) and lineno > 0 else None,
+        'failed': isinstance(e, _PluginFailure),
     }
 
 
@@ -793,12 +800,17 @@ def serialize_errors(errors):
 
 
 def _host_diagnostic(message, severity='error'):
-    """A diagnostic about the plugin module itself, not about an entry."""
+    """A diagnostic about the plugin module itself, not about an entry.
+
+    An error means the plugin could not run (a `__plugins__` the host cannot
+    call): a plugin failure, reported at the `plugin` directive (#3624).
+    """
     return json.dumps([{
         'message': message,
         'source_file': None,
         'line_number': None,
         'severity': severity,
+        'failed': severity == 'error',
     }])
 
 
@@ -902,7 +914,7 @@ def run_plugin(module, plugin_name, entries_file, options_json, config=None,
         try:
             entries, plugin_errors = callback(entries, options, *args)
         except MemoryError:
-            errors.append(ValidationError(
+            errors.append(_PluginFailure(
                 None,
                 f'Error applying plugin "{plugin_name}" ({name}): it ran out of the '
                 f'sandbox memory limit (MemoryError; rledger raises it with '
@@ -910,7 +922,7 @@ def run_plugin(module, plugin_name, entries_file, options_json, config=None,
                 None))
             continue
         except Exception as e:
-            errors.append(ValidationError(
+            errors.append(_PluginFailure(
                 None,
                 f'Error applying plugin "{plugin_name}" ({name}): {type(e).__name__}: {e}',
                 None))

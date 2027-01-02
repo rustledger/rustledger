@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
+from ptadiff.formats.beancount.semantic import MAIN
 from ptadiff.semantic import Deviation
 
 COMPAT = "docs/reference/compatibility.md"
@@ -46,6 +47,22 @@ UNPOPPED_PUSH = frozenset({"P0021", "P0023"})
 #: or its file at line 0). Same finding, placed where beancount places it:
 #: a documented difference of place only (compatibility.md L-10, #3234).
 LOCATED_LOAD_ERRORS = frozenset({"E0001", "E0005", "E0006", "E7006"})
+
+#: A plugin that cannot be found, loaded or run: rledger reports it on the
+#: `plugin` line that declares it (#3624), beancount at `<load>:0`
+#: (`Error importing ...`, `Error applying plugin ...`). Any error rledger
+#: puts on a `plugin` line is one: a plugin's findings are located on the
+#: entries they are about. Same finding, placed where beancount places it:
+#: compatibility.md L-13.
+_PLUGIN_LINE = re.compile(r"[ \t]*plugin[ \t]")
+
+
+def _on_plugin_line(ledger, e: dict) -> bool:
+    text = {MAIN: ledger.text, **ledger.files}.get(e["file"])
+    if text is None or e["line"] <= 0:
+        return False
+    lines = text.split("\n")
+    return e["line"] <= len(lines) and bool(_PLUGIN_LINE.match(lines[e["line"] - 1]))
 
 
 #: Plugin Differences, `effective_date`: beancount's plugin links a moved
@@ -78,7 +95,8 @@ def normalize_impl_snapshot(ledger, snap: dict) -> dict:
       the `E3001`s of one line count once.
     * Known Difference 3: an unpopped push is placed where beancount places
       it, nowhere (`UNPOPPED_PUSH`); so are a missing include and a missing
-      document root (`LOCATED_LOAD_ERRORS`).
+      document root (`LOCATED_LOAD_ERRORS`), and a plugin that cannot be
+      found, loaded or run (`_on_plugin_line`).
 
     And the `effective_date` link suffix, as on the oracle's side."""
     seen: set[tuple[str, int]] = set()
@@ -89,7 +107,7 @@ def normalize_impl_snapshot(ledger, snap: dict) -> dict:
             if where in seen:
                 continue
             seen.add(where)
-        if e["code"] in UNPOPPED_PUSH | LOCATED_LOAD_ERRORS:
+        if e["code"] in UNPOPPED_PUSH | LOCATED_LOAD_ERRORS or _on_plugin_line(ledger, e):
             e = {**e, "file": "", "line": 0}
         errors.append(e)
     return _edate_links({**snap, "errors": errors})

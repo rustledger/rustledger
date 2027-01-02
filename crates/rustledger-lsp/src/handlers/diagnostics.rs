@@ -3312,6 +3312,16 @@ include "credit_card.beancount"
             "only the typo is an error; nothing skipped was resolved or run, \
              and auto_accounts ran (no E1001)"
         );
+        // On the typo's own `plugin` line, not the top of the file (#3624).
+        let typo = diagnostics
+            .iter()
+            .find(|d| get_code(d) == "E8001")
+            .expect("E8001");
+        assert_eq!(
+            (typo.range.start.line, typo.range.end.line),
+            (1, 1),
+            "{typo:?}"
+        );
 
         // The journal load (`LedgerState::load`) uses the same options.
         let path = dir.path().join("main.beancount");
